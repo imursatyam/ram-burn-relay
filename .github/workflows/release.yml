@@ -1,0 +1,83 @@
+name: Release (All OS + Android)
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            suffix: linux-x64
+            ext: ""
+          - os: macos-latest
+            suffix: macos-arm64
+            ext: ""
+          - os: windows-latest
+            suffix: windows-x64
+            ext: ".exe"
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install PyInstaller
+        run: pip install pyinstaller
+      - name: Build burn-relay binary
+        run: pyinstaller --onefile --name burn-relay-${{ matrix.suffix }} server/burn_relay.py
+      - name: Build ram-share binary
+        run: pyinstaller --onefile --name ram-share-${{ matrix.suffix }} cli/ram_share_app.py
+      - name: Build link-to-storage binary
+        run: pyinstaller --onefile --name link-to-storage-${{ matrix.suffix }} cli/link_to_storage.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-${{ matrix.suffix }}
+          path: dist/*
+
+  build-android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: android-actions/setup-android@v3
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.8"
+      - name: Build lite and full APKs
+        working-directory: android
+        run: gradle assembleLiteDebug assembleFullDebug --no-daemon
+      - name: Rename APK outputs
+        run: |
+          mkdir -p apk-out
+          cp android/app/build/outputs/apk/lite/debug/app-lite-debug.apk apk-out/RamLinkRelay-lite.apk
+          cp android/app/build/outputs/apk/full/debug/app-full-debug.apk apk-out/RamLinkRelay-full-ytdlp.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-apks
+          path: apk-out/*.apk
+
+  publish-release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [build-desktop, build-android]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: release-assets/*

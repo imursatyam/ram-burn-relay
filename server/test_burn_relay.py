@@ -93,9 +93,13 @@ class TestBurnRelay(unittest.TestCase):
         except HTTPError as exc:
             self.assertEqual(exc.code, 413)
         except OSError as exc:
-            # On macOS, the server may send 413 + close the socket before the client
-            # finishes writing the full oversize body, causing BrokenPipeError (32).
-            self.assertIn(exc.errno, (32, 54, 104))
+            # On Linux/macOS, the server may send 413 + close the socket before the client
+            # finishes writing the full oversize body, causing BrokenPipeError (32) or
+            # ConnectionResetError (54/104), possibly wrapped inside urllib's URLError.
+            errno = exc.errno
+            if errno is None:
+                errno = getattr(getattr(exc, "reason", None), "errno", None)
+            self.assertIn(errno, (32, 54, 104))
 
 
 if __name__ == "__main__":

@@ -66,7 +66,7 @@ python3 -m unittest -v cli/test_ram_share_app.py cli/test_link_to_storage.py
 ## Notes & Responsible Use
 - This project does **not** bypass CAPTCHAs, login walls, or HTTP 429 rate limits.
 - When exposing `burn_relay.py` over the internet, put it behind HTTPS (your own reverse proxy or tunnel).
-- Core Python/CLI/skill/lite code is MIT licensed; see [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) for the `full` Android flavor (`youtubedl-android`, GPL-3.0).
+- Core Python/CLI/skill/lite code license is currently unspecified (no license granted yet; see [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) for the `full` Android flavor's `youtubedl-android`, GPL-3.0).
 
 ## License
-[MIT](LICENSE)
+No open-source license file is currently set (all rights reserved by default until a license is chosen). See [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) for third-party dependencies.

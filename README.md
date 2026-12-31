@@ -66,7 +66,7 @@ python3 -m unittest -v cli/test_ram_share_app.py cli/test_link_to_storage.py
 ## Notes & Responsible Use
 - This project does **not** bypass CAPTCHAs, login walls, or HTTP 429 rate limits.
 - When exposing `burn_relay.py` over the internet, put it behind HTTPS (your own reverse proxy or tunnel).
-- Core Python/CLI/skill/lite code license is currently unspecified (no license granted yet; see [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) for the `full` Android flavor's `youtubedl-android`, GPL-3.0).
+- Licensed under **[GNU AGPL-3.0](LICENSE)** — anyone who modifies or hosts this relay must share their source code under the same license. See [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) for the `full` Android flavor's `youtubedl-android` (GPL-3.0).
 
 ## License
-No open-source license file is currently set (all rights reserved by default until a license is chosen). See [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) for third-party dependencies.
+[GNU AGPL-3.0](LICENSE)

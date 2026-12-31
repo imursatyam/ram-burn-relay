@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="220" viewBox="0 0 900 220">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0f172a"/>
+      <stop offset="50%" stop-color="#1e1b4b"/>
+      <stop offset="100%" stop-color="#0f172a"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#fb923c"/>
+      <stop offset="50%" stop-color="#f43f5e"/>
+      <stop offset="100%" stop-color="#60a5fa"/>
+    </linearGradient>
+  </defs>
+  <rect width="900" height="220" rx="20" fill="url(#bg)"/>
+  <rect x="2" y="2" width="896" height="216" rx="18" fill="none" stroke="#334155" stroke-width="2"/>
+  <rect x="210" y="158" width="480" height="4" rx="2" fill="url(#accent)"/>
+  <circle cx="80" cy="60" r="28" fill="#fb923c" fill-opacity="0.12"/>
+  <circle cx="820" cy="160" r="36" fill="#60a5fa" fill-opacity="0.12"/>
+  <text x="450" y="92" text-anchor="middle" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="48" font-weight="800" fill="#f8fafc">RAM Burn Relay</text>
+  <text x="450" y="132" text-anchor="middle" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="20" fill="#cbd5e1">WhatsApp "View Once" — for AI Agents &amp; Video Links</text>
+  <text x="450" y="190" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13" fill="#94a3b8">RAM-ONLY  •  2-VIEW SELF-DESTRUCT  •  ANDROID  •  WINDOWS  •  MACOS  •  LINUX</text>
+</svg>

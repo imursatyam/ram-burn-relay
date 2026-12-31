@@ -15,23 +15,21 @@
 
 ---
 
-## ✨ What is this?
+## ✨ Think of it like "WhatsApp View Once" — for AI
 
-Free file hosts keep your videos online for days or forever. **RAM Burn Relay** gives you a private, temporary link that **wipes itself from memory after 2 views** (or right when you tap **Destroy**).
+1. **You pick a video** on your phone (or paste a video link) in the app.
+2. **It goes straight into memory (RAM)** — not saved permanently to any hard drive or Google Drive.
+3. **You get a temporary secret link** that you paste to an AI (or a friend).
+4. **The link destroys itself:**
+   - **1st time** someone opens it → it works.
+   - **2nd time** someone opens it → it works, and **immediately deletes itself forever**.
+   - **3rd time** → the link is dead (`410 Gone`).
+   - Tap the red **"Destroy Link Now"** button to wipe it anytime.
+   - If nobody opens it, it auto-deletes after **10 minutes**.
 
-```text
-📱 Your Phone / PC          🧠 In-RAM Relay             🤖 AI Agent
-──────────────────          ───────────────             ───────────
-Pick video or link   ───►   Saves in RAM only    ───►   Downloads once
-                            Max 2 views                 Reads the video
-                            Auto-deletes on 2nd         View 3 = 410 Gone
-```
-
-- **Zero disk writes** — files live only in RAM and vanish automatically.
-- **2-view self-destruct** — after 2 opens (or TTL timeout), the link returns `410 Gone`.
-- **One-tap Destroy** — wipe any link instantly before the 2 views are used.
-- **No external redirects** — the `full` Android APK embeds `yt-dlp` right inside the app.
-- **AI-ready** — ships with [`skill/SKILL.md`](skill/SKILL.md) so AI agents know how to fetch once and clean up.
+### Two simple parts
+- **The App (on your phone or PC):** Lets you pick/share a video and get the secret link.
+- **The Helper Server (optional):** Counts *"1 view… 2 views… deleted!"* in memory. Don't want to run a server? Pick **Litterbox** inside the app instead — no setup needed, it just expires by time (like 1 hour) instead of 2 views.
 
 ---
 
@@ -107,7 +105,7 @@ Push a tag (`git tag v1.1.0 && git push --tags`) and GitHub Actions automaticall
 ## ⭐ Support & License
 
 - If this helped you, **leave a ⭐ star** on GitHub — it really helps the project grow!
-- **Support via UPI (India):** [`sboy60127-1@okicici`](upi://pay?pa=sboy60127-1@okicici&pn=imursatyam&cu=INR) — `sboy60127-1@okicici` (works in GPay, PhonePe, Paytm, BHIM).
+- [![Buy me a Chai](https://img.shields.io/badge/%E2%98%95%20Buy%20me%20a%20Chai-Support%20via%20UPI-FFDD00?style=for-the-badge&logoColor=black)](upi://pay?pa=sboy60127-1@okicici&pn=imursatyam&cu=INR) *(opens GPay, PhonePe, Paytm, or BHIM on mobile)*
 - Licensed under **[GNU AGPL-3.0](LICENSE)** (free and open source; anyone who modifies or hosts it must share their source too).
 - Third-party credits (including `yt-dlp` and `youtubedl-android`): see [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
 - **Responsible use:** this tool does not bypass CAPTCHAs, login walls, or rate limits.

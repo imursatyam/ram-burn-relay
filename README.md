@@ -107,6 +107,7 @@ Push a tag (`git tag v1.1.0 && git push --tags`) and GitHub Actions automaticall
 ## ⭐ Support & License
 
 - If this helped you, **leave a ⭐ star** on GitHub — it really helps the project grow!
+- **Support via UPI (India):** [`sboy60127-1@okicici`](upi://pay?pa=sboy60127-1@okicici&pn=imursatyam&cu=INR) — `sboy60127-1@okicici` (works in GPay, PhonePe, Paytm, BHIM).
 - Licensed under **[GNU AGPL-3.0](LICENSE)** (free and open source; anyone who modifies or hosts it must share their source too).
 - Third-party credits (including `yt-dlp` and `youtubedl-android`): see [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
 - **Responsible use:** this tool does not bypass CAPTCHAs, login walls, or rate limits.

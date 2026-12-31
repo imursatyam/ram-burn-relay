@@ -87,9 +87,15 @@ class TestBurnRelay(unittest.TestCase):
             headers={"Content-Type": "video/mp4"},
             method="POST",
         )
-        with self.assertRaises(HTTPError) as ctx:
+        try:
             urlopen(req)
-        self.assertEqual(ctx.exception.code, 413)
+            self.fail("Expected HTTP 413 for oversize upload")
+        except HTTPError as exc:
+            self.assertEqual(exc.code, 413)
+        except OSError as exc:
+            # On macOS, the server may send 413 + close the socket before the client
+            # finishes writing the full oversize body, causing BrokenPipeError (32).
+            self.assertIn(exc.errno, (32, 54, 104))
 
 
 if __name__ == "__main__":

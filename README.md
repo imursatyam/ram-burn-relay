@@ -1,72 +1,116 @@
-# RAM Burn Relay
+<div align="center">
 
-**Ephemeral, in-RAM media relay for AI agents — with a strict 2-view self-destruct limit.**
+# 🔥 RAM Burn Relay
 
-Share a video or link from your phone or laptop → stream it strictly in RAM (zero disk writes) → get a **burn-after-2-views** URL (`/v/<token>`) that an AI agent fetches once and destroys immediately (`DELETE /d/<delete_token>`).
+**Share a video link with AI — stored in RAM only, self-destructs after 2 views.**
+
+[![License: AGPL-3.0](https://img.shields.io/badge/License-AGPL--3.0-blue.svg?style=for-the-badge)](LICENSE)
+[![CI](https://img.shields.io/github/actions/workflow/status/imursatyam/ram-burn-relay/ci.yml?branch=main&label=CI&style=for-the-badge)](https://github.com/imursatyam/ram-burn-relay/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/imursatyam/ram-burn-relay?style=for-the-badge&color=brightgreen)](https://github.com/imursatyam/ram-burn-relay/releases)
+[![Platforms](https://img.shields.io/badge/OS-Android%20%7C%20Windows%20%7C%20macOS%20%7C%20Linux-8A2BE2?style=for-the-badge)](https://github.com/imursatyam/ram-burn-relay/releases)
+
+**[Download Latest Release](https://github.com/imursatyam/ram-burn-relay/releases) · [AI Skill Guide](skill/SKILL.md) · [Report Bug](https://github.com/imursatyam/ram-burn-relay/issues)**
+
+</div>
+
+---
+
+## ✨ What is this?
+
+Free file hosts keep your videos online for days or forever. **RAM Burn Relay** gives you a private, temporary link that **wipes itself from memory after 2 views** (or right when you tap **Destroy**).
 
 ```text
-Your Phone / PC (home network)          In-RAM Burn Relay                AI Agent / VM
-──────────────────────────────    ─────────────────────────────    ──────────────────────────
- Video file or URL                POST /upload (RAM only)          GET /v/<token> (once)
- (Android APK / CLI / Web UI) ──► max_views = 2, TTL = 600s    ──► X-Views-Remaining: 1 -> 0
-                                  View 3+ => 410 Gone              DELETE /d/<delete_token>
-                                  Zero disk writes                 Removes temp file after use
+📱 Your Phone / PC          🧠 In-RAM Relay             🤖 AI Agent
+──────────────────          ───────────────             ───────────
+Pick video or link   ───►   Saves in RAM only    ───►   Downloads once
+                            Max 2 views                 Reads the video
+                            Auto-deletes on 2nd         View 3 = 410 Gone
 ```
 
-## Why?
-- **No permanent public links** — unlike permanent file hosts, links automatically wipe from RAM after **2 views**, TTL expiration, or manual destroy.
-- **Zero disk writes** — uploaded media lives only in memory with strict per-item and total RAM caps.
-- **AI-agent ready** — ships with an open [`skill/SKILL.md`](skill/SKILL.md) so any coding/AI agent knows how to consume a burn link in one `GET` without wasting views.
-- **Cross-platform** — Linux, macOS, Windows, and Android (`lite` zero-dep ~25 KB APK + `full` APK with embedded `yt-dlp` via `youtubedl-android`, the same engine used by Seal).
+- **Zero disk writes** — files live only in RAM and vanish automatically.
+- **2-view self-destruct** — after 2 opens (or TTL timeout), the link returns `410 Gone`.
+- **One-tap Destroy** — wipe any link instantly before the 2 views are used.
+- **No external redirects** — the `full` Android APK embeds `yt-dlp` right inside the app.
+- **AI-ready** — ships with [`skill/SKILL.md`](skill/SKILL.md) so AI agents know how to fetch once and clean up.
 
-## Repository Layout
+---
 
-| Path | Description |
-|---|---|
-| [`server/burn_relay.py`](server/burn_relay.py) | Zero-dependency in-RAM 2-view self-destruct relay server + web UI |
-| [`cli/ram_share_app.py`](cli/ram_share_app.py) | Local web UI that streams `yt-dlp -o -` straight into RAM and uploads |
-| [`cli/link_to_storage.py`](cli/link_to_storage.py) | Interactive paste-a-link CLI for Litterbox / tmpfiles / Catbox / 0x0 |
-| [`android/`](android/) | Native Android app (`lite` zero-dep flavor & `full` embedded `yt-dlp` flavor) |
-| [`skill/SKILL.md`](skill/SKILL.md) | Agent Skill for consuming & destroying burn links safely |
+## 🚀 Quick Start (Pick Your Device)
 
-## Quick Start
+### 1. Android Phone
+Download from [**Releases**](https://github.com/imursatyam/ram-burn-relay/releases):
+- **`RamLinkRelay-lite.apk`** (~25 KB) — super light, zero dependencies. Works with direct `https://` video links, public `og:video` pages, and shared/picked videos.
+- **`RamLinkRelay-full-ytdlp.apk`** — embeds `yt-dlp` inside the app (same engine as Seal, no redirect to other apps).
 
-### 1. Run the 2-view Burn Relay server (zero pip packages)
+### 2. Run the 2-View Burn Server (Free, Zero Pip Packages)
 ```bash
 python3 server/burn_relay.py --host 127.0.0.1 --port 8788 --max-views 2 --ttl-seconds 600
 ```
-Open `http://127.0.0.1:8788` to upload a file in RAM and get:
-- A **View Link** (`/v/<token>`) — returns `200`, `200`, then **`410 Gone`**
-- A **Destroy Now** button / endpoint (`DELETE /d/<delete_token>`)
+Open **`http://127.0.0.1:8788`** in your browser → upload a file → copy your **2-view link** (or hit **Destroy Link Now**).
 
-### 2. Run the in-RAM desktop relay UI (needs `yt-dlp`)
+> **Tip:** To share links over the internet, run the server behind HTTPS (e.g., your own reverse proxy or tunnel).
+
+### 3. Desktop Web UI & CLI (Linux / macOS / Windows)
+Grab the ready-made binary from [**Releases**](https://github.com/imursatyam/ram-burn-relay/releases), or run with Python:
 ```bash
 pip install -U yt-dlp
 python3 cli/ram_share_app.py
 ```
 
-### 3. Android APK
-Download from [GitHub Releases](../../releases) (built automatically on `v*` tags):
-- **`RamLinkRelay-lite.apk`** (~25 KB, zero external dependencies — direct `https://` video URLs, public `og:video`, picked/shared `video/*`, and Burn Relay)
-- **`RamLinkRelay-full-ytdlp.apk`** (embeds `yt-dlp` on-device via [`youtubedl-android`](https://github.com/yausername/youtubedl-android) — same engine as [Seal](https://github.com/JunkFood02/Seal), no redirects to external apps)
+---
 
-## Multi-OS Releases
-Pushing a tag (`git tag v1.1.0 && git push --tags`) triggers [`.github/workflows/release.yml`](.github/workflows/release.yml) to build and publish:
-- **Linux** (`x86_64`): `burn-relay-linux-x64`, `ram-share-linux-x64`, `link-to-storage-linux-x64`
-- **macOS** (`arm64`): `burn-relay-macos-arm64`, `ram-share-macos-arm64`, `link-to-storage-macos-arm64`
-- **Windows** (`x86_64`): `burn-relay-windows-x64.exe`, `ram-share-windows-x64.exe`, `link-to-storage-windows-x64.exe`
-- **Android**: `RamLinkRelay-lite.apk`, `RamLinkRelay-full-ytdlp.apk`
+## 📦 What's Inside
 
-## Run Tests
+| Folder | What it does |
+|---|---|
+| [`server/`](server/) | In-RAM 2-view self-destruct relay server + dark-mode web UI |
+| [`cli/`](cli/) | Local in-RAM `yt-dlp` web UI (`ram_share_app.py`) & paste-a-link CLI (`link_to_storage.py`) |
+| [`android/`](android/) | Native Android app (`lite` zero-dep flavor + `full` embedded `yt-dlp` flavor) |
+| [`skill/`](skill/) | [`SKILL.md`](skill/SKILL.md) for Claude, Codex, Cursor, and other AI agents |
+
+---
+
+<details>
+<summary><b>🔧 API & Developer Commands (click to expand)</b></summary>
+
+### Upload & Burn API
 ```bash
-python3 -m unittest -v server/test_burn_relay.py
-python3 -m unittest -v cli/test_ram_share_app.py cli/test_link_to_storage.py
+# Upload bytes into RAM (default: 2 views, 600s TTL)
+curl -X POST http://127.0.0.1:8788/upload \
+  -H "Content-Type: video/mp4" \
+  -H "X-Filename: clip.mp4" \
+  -H "X-Max-Views: 2" \
+  --data-binary @clip.mp4
+
+# Download (View 1 -> 200 OK, View 2 -> 200 OK & wiped, View 3 -> 410 Gone)
+curl -D - http://127.0.0.1:8788/v/<token> -o clip.mp4
+
+# Destroy immediately
+curl -X DELETE http://127.0.0.1:8788/d/<delete_token>
 ```
 
-## Notes & Responsible Use
-- This project does **not** bypass CAPTCHAs, login walls, or HTTP 429 rate limits.
-- When exposing `burn_relay.py` over the internet, put it behind HTTPS (your own reverse proxy or tunnel).
-- Licensed under **[GNU AGPL-3.0](LICENSE)** — anyone who modifies or hosts this relay must share their source code under the same license. See [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) for the `full` Android flavor's `youtubedl-android` (GPL-3.0).
+### Run Unit Tests
+```bash
+python3 -m unittest discover -s server -p "test_*.py" -v
+python3 -m unittest discover -s cli -p "test_*.py" -v
+```
 
-## License
-[GNU AGPL-3.0](LICENSE)
+### Multi-OS Releases
+Push a tag (`git tag v1.1.0 && git push --tags`) and GitHub Actions automatically builds:
+- Linux (`x86_64`), macOS (`arm64`), Windows (`x86_64`) binaries
+- Android `RamLinkRelay-lite.apk` & `RamLinkRelay-full-ytdlp.apk`
+
+</details>
+
+---
+
+## ⭐ Support & License
+
+- If this helped you, **leave a ⭐ star** on GitHub — it really helps the project grow!
+- Licensed under **[GNU AGPL-3.0](LICENSE)** (free and open source; anyone who modifies or hosts it must share their source too).
+- Third-party credits (including `yt-dlp` and `youtubedl-android`): see [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
+- **Responsible use:** this tool does not bypass CAPTCHAs, login walls, or rate limits.
+
+<div align="center">
+<sub>Built in the open by <a href="https://github.com/imursatyam">@imursatyam</a></sub>
+</div>

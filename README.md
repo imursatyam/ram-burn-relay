@@ -42,18 +42,30 @@
 
 ## 🚀 Quick Start
 
-### 📱 Android Phone
+### 📱 Android Phone (`RAM Burn Relay v1.2.0`)
+<img src="assets/logo.png" alt="RAM Burn Relay app logo" width="68" align="left" hspace="12">
+
 Grab an APK from [**Releases**](https://github.com/imursatyam/ram-burn-relay/releases):
-- **`RamLinkRelay-lite.apk`** (~25 KB) — tiny, zero dependencies. Works with direct `https://` video links, public `og:video` pages, and shared/picked videos.
-- **`RamLinkRelay-full-ytdlp.apk`** — embeds `yt-dlp` right inside the app (same engine as Seal, no redirect to other apps).
+- **`RamLinkRelay-full-ytdlp.apk`** — embeds `yt-dlp` right inside the app (same engine as Seal, no redirect) + one-tap **Update yt-dlp**.
+- **`RamLinkRelay-lite.apk`** (~45 KB) — tiny, zero dependencies. Works with direct `https://` video links, public `og:video` pages, and shared/picked videos.
 
-### 🧠 2-View Helper Server (Free, Zero Pip Packages)
-```bash
-python3 server/burn_relay.py --host 127.0.0.1 --port 8788 --max-views 2 --ttl-seconds 600
-```
-Open **`http://127.0.0.1:8788`** → upload a video → copy your **2-view link** (or hit **Destroy Link Now**).
+**What's new in `v1.2.0`:**
+- **Auto-Select Active Server (`auto`):** automatically checks your Burn Relay server first, then tries active free hosts (`tmpfiles`, `litterbox`, `uguu`, `catbox`, `0x0`, `bashupload`) until one works.
+- **Built-in "Start Your Own Server" button:** runs a 2-view self-destruct in-RAM Burn Relay server directly on your phone (Wi-Fi/LAN) — plus a one-tap **Copy Server Script** button.
+- **Live Server Check:** tap **Check Servers** to see which hosts are online right now.
+- **Proper logo, name (`RAM Burn Relay`), & upgraded dark-mode UI.**
 
-> **Tip:** To share links over the internet, run the server behind HTTPS (your own reverse proxy or tunnel).
+<br clear="left">
+
+### 🧠 How to Get Your Own Burn Relay Server (3 Easy Ways)
+
+1. **Right inside the Android app (instant, LAN/Wi-Fi):** tap **Start Your Own Server** — it starts on port `8788` in RAM and fills in your URL automatically.
+2. **Free on Termux / Laptop (1 command):**
+   ```bash
+   python3 server/burn_relay.py --host 0.0.0.0 --port 8788 --max-views 2 --ttl-seconds 600
+   ```
+   Open **`http://127.0.0.1:8788`** → upload a video → copy your **2-view link** (or hit **Destroy Link Now**).
+3. **Public HTTPS Link (works from anywhere):** pair with [Cloudflare Tunnel](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/) (`cloudflared tunnel --url http://127.0.0.1:8788`) or deploy the `server/` folder to Render, Railway, or Google Cloud Run (free tier).
 
 ### 💻 Desktop (Linux / macOS / Windows)
 Download the ready-made binary from [**Releases**](https://github.com/imursatyam/ram-burn-relay/releases), or run with Python:
@@ -110,11 +122,14 @@ Push a tag (`git tag v1.1.0 && git push --tags`) and GitHub Actions automaticall
 
 ---
 
+<a id="support"></a>
 ## ☕ Support & License
 
 <div align="center">
 
-If this saved you time, **leave a ⭐ star** — it really helps the project grow!
+Built by **Satyam (`imursatyam`)** — open-source for everyone and every AI agent.
+
+I'm currently going through a difficult medical condition. If this tool helped you and you're able to contribute, every bit helps — and if you can't sponsor, simply **leaving a ⭐ star or wishing good health and recovery** means just as much. ❤️
 
 [![Buy me a Chai](https://img.shields.io/badge/%E2%98%95%20Buy%20me%20a%20Chai-Support%20via%20UPI-FFDD00?style=for-the-badge&logoColor=black)](upi://pay?pa=sboy60127-1@okicici&pn=imursatyam&cu=INR)
 

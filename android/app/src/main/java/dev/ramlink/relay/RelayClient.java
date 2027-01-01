@@ -192,6 +192,61 @@ public final class RelayClient {
         return uploadBytesInternal(data, cleanName, cleanMime, host, expire, burnBaseUrl, maxViews, listener);
     }
 
+    public static String checkServers(String burnBaseUrl) {
+        StringBuilder sb = new StringBuilder();
+        String base = (burnBaseUrl == null ? "" : burnBaseUrl.trim()).replaceAll("/+$", "");
+        if (isHttpsOrHttpUrl(base)) {
+            boolean ok = isBurnRelayHealthy(base);
+            sb.append(ok ? "● " : "○ ").append("burn-relay (").append(base).append(")\n");
+        }
+        String[][] checks = {
+                {"tmpfiles", "https://tmpfiles.org/api/v1/upload"},
+                {"litterbox", "https://litterbox.catbox.moe/"},
+                {"uguu", "https://uguu.se/"},
+                {"catbox", "https://catbox.moe/"},
+                {"0x0", "https://0x0.st/"},
+                {"bashupload", "https://bashupload.com/"}
+        };
+        for (String[] pair : checks) {
+            boolean ok = isReachable(pair[1]);
+            sb.append(ok ? "● " : "○ ").append(pair[0]).append(ok ? " (online)" : " (unreachable)").append("\n");
+        }
+        return sb.toString().trim();
+    }
+
+    private static boolean isBurnRelayHealthy(String baseUrl) {
+        HttpURLConnection conn = null;
+        try {
+            conn = (HttpURLConnection) new URL(baseUrl + "/health").openConnection();
+            conn.setRequestMethod("GET");
+            conn.setConnectTimeout(3000);
+            conn.setReadTimeout(3000);
+            int code = conn.getResponseCode();
+            return code >= 200 && code < 300;
+        } catch (Exception e) {
+            return false;
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
+    private static boolean isReachable(String url) {
+        HttpURLConnection conn = null;
+        try {
+            conn = (HttpURLConnection) new URL(url).openConnection();
+            conn.setRequestMethod("HEAD");
+            conn.setConnectTimeout(3500);
+            conn.setReadTimeout(3500);
+            conn.setRequestProperty("User-Agent", USER_AGENT);
+            int code = conn.getResponseCode();
+            return code >= 200 && code < 500;
+        } catch (Exception e) {
+            return false;
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
     private static RelayResult uploadBytesInternal(
             byte[] data,
             String filename,
@@ -205,8 +260,14 @@ public final class RelayClient {
         if (data.length == 0) {
             throw new IOException("No bytes received to upload.");
         }
+        if ("auto".equals(host)) {
+            return uploadAuto(data, filename, mimeType, expire, burnBaseUrl, maxViews, listener);
+        }
         if ("burn-relay".equals(host)) {
             return uploadToBurnRelay(data, filename, mimeType, burnBaseUrl, maxViews, listener);
+        }
+        if ("bashupload".equals(host)) {
+            return uploadToBashupload(data, filename, mimeType, listener);
         }
         double mb = data.length / (1024.0 * 1024.0);
         listener.onStatus(String.format(Locale.US, "Uploading %.2f MB from RAM to %s...", mb, host));
@@ -235,6 +296,12 @@ public final class RelayClient {
                 extraNames = new String[0];
                 extraValues = new String[0];
                 break;
+            case "uguu":
+                endpoint = "https://uguu.se/upload";
+                fileField = "files[]";
+                extraNames = new String[0];
+                extraValues = new String[0];
+                break;
             case "0x0":
                 endpoint = "https://0x0.st";
                 fileField = "file";
@@ -245,7 +312,7 @@ public final class RelayClient {
                 throw new IOException("Unsupported host: " + host);
         }
 
-        String boundary = "----RamLinkRelay" + UUID.randomUUID().toString().replace("-", "");
+        String boundary = "----RamBurnRelay" + UUID.randomUUID().toString().replace("-", "");
         String safeName = filename.replace("\"", "_").replace("\r", "").replace("\n", "");
 
         byte[] header = buildMultipartHeader(boundary, extraNames, extraValues, fileField, safeName, mimeType);
@@ -278,7 +345,14 @@ public final class RelayClient {
                 throw new IOException("Upload failed (HTTP " + code + "): " + respText);
             }
 
-            String publicUrl = "tmpfiles".equals(host) ? parseTmpfilesUrl(respText) : respText;
+            String publicUrl;
+            if ("tmpfiles".equals(host)) {
+                publicUrl = parseTmpfilesUrl(respText);
+            } else if ("uguu".equals(host)) {
+                publicUrl = parseUguuUrl(respText);
+            } else {
+                publicUrl = respText;
+            }
             if (!isHttpsOrHttpUrl(publicUrl)) {
                 throw new IOException("Unexpected response from " + host + ": " + respText);
             }
@@ -286,6 +360,90 @@ public final class RelayClient {
         } finally {
             conn.disconnect();
         }
+    }
+
+    private static RelayResult uploadAuto(
+            byte[] data,
+            String filename,
+            String mimeType,
+            String expire,
+            String burnBaseUrl,
+            int maxViews,
+            ProgressListener listener
+    ) throws IOException {
+        StringBuilder errors = new StringBuilder();
+        String base = (burnBaseUrl == null ? "" : burnBaseUrl.trim()).replaceAll("/+$", "");
+        if (isHttpsOrHttpUrl(base)) {
+            listener.onStatus("Auto: checking Burn Relay (" + base + ")...");
+            if (isBurnRelayHealthy(base)) {
+                try {
+                    return uploadToBurnRelay(data, filename, mimeType, base, maxViews, listener);
+                } catch (Exception e) {
+                    errors.append("burn-relay: ").append(e.getMessage()).append("\n");
+                }
+            } else {
+                errors.append("burn-relay: offline\n");
+            }
+        }
+        String[] candidates = {"tmpfiles", "litterbox", "uguu", "catbox", "0x0", "bashupload"};
+        for (String candidate : candidates) {
+            try {
+                listener.onStatus("Auto: trying " + candidate + "...");
+                return uploadBytesInternal(data, filename, mimeType, candidate, expire, burnBaseUrl, maxViews, listener);
+            } catch (Exception e) {
+                errors.append(candidate).append(": ").append(e.getMessage()).append("\n");
+            }
+        }
+        throw new IOException("All hosts failed in auto mode:\n" + errors.toString().trim());
+    }
+
+    private static RelayResult uploadToBashupload(
+            byte[] data,
+            String filename,
+            String mimeType,
+            ProgressListener listener
+    ) throws IOException {
+        double mb = data.length / (1024.0 * 1024.0);
+        listener.onStatus(String.format(Locale.US, "Uploading %.2f MB from RAM to bashupload...", mb));
+        String safeName = filename.replaceAll("[^A-Za-z0-9._-]", "_");
+        if (safeName.isEmpty()) safeName = "video.mp4";
+        HttpURLConnection conn = (HttpURLConnection) new URL("https://bashupload.com/" + safeName).openConnection();
+        conn.setRequestMethod("PUT");
+        conn.setDoOutput(true);
+        conn.setConnectTimeout(CONNECT_TIMEOUT_MS);
+        conn.setReadTimeout(READ_TIMEOUT_MS);
+        conn.setRequestProperty("User-Agent", USER_AGENT);
+        conn.setRequestProperty("Content-Type", mimeType);
+        conn.setFixedLengthStreamingMode(data.length);
+        try {
+            try (OutputStream out = conn.getOutputStream()) {
+                out.write(data);
+                out.flush();
+            }
+            int code = conn.getResponseCode();
+            InputStream respStream = (code >= 400) ? conn.getErrorStream() : conn.getInputStream();
+            String respText = respStream != null
+                    ? new String(readBounded(respStream, 64 * 1024), StandardCharsets.UTF_8).trim()
+                    : "";
+            if (code >= 400) {
+                throw new IOException("bashupload failed (HTTP " + code + "): " + respText);
+            }
+            Matcher m = Pattern.compile("(https://bashupload\\.com/\\S+)").matcher(respText);
+            if (!m.find()) {
+                throw new IOException("bashupload response missing URL: " + respText);
+            }
+            return new RelayResult(m.group(1), "bashupload", data.length);
+        } finally {
+            conn.disconnect();
+        }
+    }
+
+    private static String parseUguuUrl(String rawJson) throws IOException {
+        Matcher m = TMPFILES_URL_PATTERN.matcher(rawJson);
+        if (!m.find()) {
+            throw new IOException("uguu response missing URL: " + rawJson);
+        }
+        return m.group(1).replace("\\/", "/").trim();
     }
 
     private static RelayResult uploadToBurnRelay(

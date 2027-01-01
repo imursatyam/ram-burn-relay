@@ -21,6 +21,7 @@ import android.view.View;
 import android.widget.ArrayAdapter;
 import android.widget.Button;
 import android.widget.EditText;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.Spinner;
@@ -31,19 +32,31 @@ import java.io.InputStream;
 import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
- * Single-screen dark-mode UI for RAM Link Relay.
- * Supports pasting/sharing URLs and picking/sharing video files directly into RAM.
+ * RAM Burn Relay v1.2.0 — modern dark-mode UI with:
+ * - Proper logo & branding (by Satyam / imursatyam)
+ * - Multi-host upload + automatic active server selection
+ * - Built-in on-device Burn Relay server ("Your Own Server")
+ * - Copyable setup script + step-by-step guide
+ * - Credits & optional support / good-health footer
  */
 public class MainActivity extends Activity {
     private static final int REQ_PICK_MEDIA = 1001;
-    private static final String[] HOSTS = {"burn-relay", "litterbox", "tmpfiles", "catbox", "0x0"};
+    private static final String[] HOSTS = {
+            "auto", "burn-relay", "tmpfiles", "litterbox", "uguu", "catbox", "0x0", "bashupload"
+    };
     private static final String[] EXPIRIES = {"1h", "12h", "24h", "72h"};
     private static final int DEFAULT_MAX_VIEWS = 2;
+    private static final String SUPPORT_URI = "upi://pay?pa=sboy60127-1@okicici&pn=imursatyam&cu=INR";
+    private static final String REPO_URL = "https://github.com/imursatyam/ram-burn-relay";
+    private static final Pattern FIRST_URL = Pattern.compile("(https?://\\S+)", Pattern.CASE_INSENSITIVE);
 
-    private final ExecutorService executor = Executors.newSingleThreadExecutor();
+    private final ExecutorService executor = Executors.newCachedThreadPool();
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private final LocalBurnRelayServer localServer = new LocalBurnRelayServer();
 
     private EditText urlInput;
     private EditText burnUrlInput;
@@ -51,15 +64,23 @@ public class MainActivity extends Activity {
     private Spinner expireSpinner;
     private Button relayUrlBtn;
     private Button pickFileBtn;
+    private Button checkServersBtn;
     private Button updateBtn;
+    private Button toggleServerBtn;
+    private Button copyScriptBtn;
+    private Button guideToggleBtn;
+    private TextView serverStatusView;
+    private TextView guideContentView;
     private TextView statusView;
     private TextView resultUrlView;
+    private TextView resultMetaView;
     private LinearLayout resultCard;
     private Button copyBtn;
     private Button shareBtn;
     private Button destroyBtn;
     private String lastPublicUrl = "";
     private String lastDeleteUrl = "";
+    private boolean guideOpen = false;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -77,133 +98,151 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        localServer.stop();
         executor.shutdownNow();
         super.onDestroy();
     }
 
     private View buildUi() {
         ScrollView scroll = new ScrollView(this);
-        scroll.setBackgroundColor(Color.parseColor("#0D1016"));
+        scroll.setBackgroundColor(Color.parseColor("#0B1018"));
         scroll.setFillViewport(true);
 
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        int pad = dp(20);
-        root.setPadding(pad, dp(28), pad, pad);
+        int pad = dp(16);
+        root.setPadding(pad, dp(22), pad, dp(28));
 
-        LinearLayout card = new LinearLayout(this);
-        card.setOrientation(LinearLayout.VERTICAL);
-        card.setPadding(dp(20), dp(22), dp(20), dp(22));
-        card.setBackground(roundRect("#151A24", "#252D3D", dp(16)));
+        // 1. Header Card with Logo + Name + Creator Badge
+        LinearLayout header = new LinearLayout(this);
+        header.setOrientation(LinearLayout.HORIZONTAL);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        header.setPadding(dp(16), dp(14), dp(16), dp(14));
+        header.setBackground(roundRect("#121926", "#1F2A3E", dp(16)));
 
+        ImageView logo = new ImageView(this);
+        logo.setImageResource(R.drawable.app_logo);
+        LinearLayout.LayoutParams logoLp = new LinearLayout.LayoutParams(dp(50), dp(50));
+        logoLp.rightMargin = dp(14);
+        header.addView(logo, logoLp);
+
+        LinearLayout headerText = new LinearLayout(this);
+        headerText.setOrientation(LinearLayout.VERTICAL);
         TextView title = new TextView(this);
-        title.setText("RAM Link Relay");
-        title.setTextColor(Color.parseColor("#EEF2F7"));
-        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 22);
+        title.setText("RAM Burn Relay");
+        title.setTextColor(Color.parseColor("#F1F5F9"));
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 21);
         title.setTypeface(Typeface.DEFAULT_BOLD);
-        card.addView(title);
+        headerText.addView(title);
 
-        TextView sub = new TextView(this);
-        sub.setText("Streams a direct video URL or shared/picked video into RAM (max 64 MB, no disk copy) and returns a public link.");
-        sub.setTextColor(Color.parseColor("#9AA5B8"));
-        sub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
-        sub.setPadding(0, dp(6), 0, dp(16));
-        card.addView(sub);
+        TextView subtitle = new TextView(this);
+        String flavorTag = EmbeddedExtractor.isAvailable() ? "Full (yt-dlp)" : "Lite";
+        subtitle.setText("v1.2.0 · " + flavorTag + " · Built by imursatyam");
+        subtitle.setTextColor(Color.parseColor("#38BDF8"));
+        subtitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        subtitle.setPadding(0, dp(2), 0, 0);
+        headerText.addView(subtitle);
 
-        TextView urlLabel = label("Video or Direct Media URL");
-        card.addView(urlLabel);
+        header.addView(headerText, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        root.addView(header, matchWrap(0, 0, 0, dp(12)));
 
-        urlInput = new EditText(this);
-        urlInput.setHint("https://...");
-        urlInput.setHintTextColor(Color.parseColor("#64748B"));
-        urlInput.setTextColor(Color.parseColor("#EEF2F7"));
-        urlInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
-        urlInput.setSingleLine(true);
-        urlInput.setPadding(dp(12), dp(12), dp(12), dp(12));
-        urlInput.setBackground(roundRect("#0D1016", "#2E374B", dp(10)));
+        // 2. Main Relay Card
+        LinearLayout card = cardContainer();
+        card.addView(sectionTitle("SEND VIDEO TO AI (IN-RAM, ZERO DISK)"));
+
+        card.addView(label("Video or Direct Media URL"));
+        urlInput = styledInput("https://... (or share directly from any app)");
         card.addView(urlInput, matchWrap(0, dp(6), 0, dp(12)));
 
-        card.addView(label("Burn Relay Server URL (for 2-view self-destruct)"));
-        burnUrlInput = new EditText(this);
-        burnUrlInput.setHint("https://your-burn-relay.example.com");
-        burnUrlInput.setHintTextColor(Color.parseColor("#64748B"));
-        burnUrlInput.setTextColor(Color.parseColor("#EEF2F7"));
-        burnUrlInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
-        burnUrlInput.setSingleLine(true);
-        burnUrlInput.setPadding(dp(12), dp(12), dp(12), dp(12));
-        burnUrlInput.setBackground(roundRect("#0D1016", "#2E374B", dp(10)));
+        card.addView(label("Burn Relay Server URL (optional — auto-filled if started below)"));
+        burnUrlInput = styledInput("http://192.168.x.x:8788 or https://your-relay.com");
         card.addView(burnUrlInput, matchWrap(0, dp(6), 0, dp(12)));
 
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams leftP = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        leftP.rightMargin = dp(6);
+        LinearLayout.LayoutParams rightP = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        rightP.leftMargin = dp(6);
 
         LinearLayout hostCol = new LinearLayout(this);
         hostCol.setOrientation(LinearLayout.VERTICAL);
-        hostCol.addView(label("Host"));
+        hostCol.addView(label("Host (auto = active server)"));
         hostSpinner = makeSpinner(HOSTS);
-        hostSpinner.setSelection(1); // default to litterbox (works out of the box); switch to burn-relay when server URL is set
+        hostSpinner.setSelection(0); // default to auto
         hostCol.addView(hostSpinner, matchWrap(0, dp(6), 0, 0));
 
         LinearLayout expCol = new LinearLayout(this);
         expCol.setOrientation(LinearLayout.VERTICAL);
         expCol.addView(label("Expiry (Litterbox)"));
         expireSpinner = makeSpinner(EXPIRIES);
-        expireSpinner.setSelection(0); // 1h default
+        expireSpinner.setSelection(0);
         expCol.addView(expireSpinner, matchWrap(0, dp(6), 0, 0));
 
-        LinearLayout.LayoutParams leftP = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-        leftP.rightMargin = dp(8);
-        LinearLayout.LayoutParams rightP = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-        rightP.leftMargin = dp(8);
         row.addView(hostCol, leftP);
         row.addView(expCol, rightP);
-        card.addView(row, matchWrap(0, 0, 0, dp(16)));
+        card.addView(row, matchWrap(0, 0, 0, dp(14)));
 
-        relayUrlBtn = primaryButton("Fetch URL in RAM & Create Link");
+        relayUrlBtn = accentButton("Fetch URL in RAM & Create Link", "#0EA5E9", "#082F49");
         relayUrlBtn.setOnClickListener(v -> startUrlRelay(urlInput.getText().toString()));
         card.addView(relayUrlBtn, matchWrap(0, 0, 0, dp(10)));
 
-        pickFileBtn = secondaryButton("Pick Video File (Upload from RAM)");
+        LinearLayout secRow = new LinearLayout(this);
+        secRow.setOrientation(LinearLayout.HORIZONTAL);
+        pickFileBtn = secondaryButton("Pick Video");
         pickFileBtn.setOnClickListener(v -> openFilePicker());
-        card.addView(pickFileBtn, matchWrap(0, 0, 0, dp(10)));
+        checkServersBtn = secondaryButton("Check Servers");
+        checkServersBtn.setOnClickListener(v -> startServerCheck());
+        secRow.addView(pickFileBtn, leftP);
+        secRow.addView(checkServersBtn, rightP);
+        card.addView(secRow, matchWrap(0, 0, 0, dp(10)));
 
-        updateBtn = secondaryButton("Update yt-dlp");
+        updateBtn = secondaryButton("Update yt-dlp Engine (Latest)");
         updateBtn.setOnClickListener(v -> startEngineUpdate());
         updateBtn.setVisibility(EmbeddedExtractor.isAvailable() ? View.VISIBLE : View.GONE);
-        card.addView(updateBtn, matchWrap(0, 0, 0, dp(14)));
+        card.addView(updateBtn, matchWrap(0, 0, 0, dp(10)));
 
         statusView = new TextView(this);
         statusView.setTextColor(Color.parseColor("#CBD5E1"));
-        statusView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        statusView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
         statusView.setVisibility(View.GONE);
         statusView.setPadding(dp(12), dp(10), dp(12), dp(10));
-        statusView.setBackground(roundRect("#0D1016", "#252D3D", dp(10)));
-        card.addView(statusView, matchWrap(0, 0, 0, dp(12)));
+        statusView.setBackground(roundRect("#0B1018", "#253147", dp(10)));
+        card.addView(statusView, matchWrap(0, dp(4), 0, 0));
 
+        root.addView(card, matchWrap(0, 0, 0, dp(12)));
+
+        // 3. Result Card
         resultCard = new LinearLayout(this);
         resultCard.setOrientation(LinearLayout.VERTICAL);
-        resultCard.setPadding(dp(14), dp(14), dp(14), dp(14));
-        resultCard.setBackground(roundRect("#0D1016", "#2563EB", dp(12)));
+        resultCard.setPadding(dp(16), dp(14), dp(16), dp(14));
+        resultCard.setBackground(roundRect("#0D1B2A", "#38BDF8", dp(14)));
         resultCard.setVisibility(View.GONE);
 
         TextView rLabel = new TextView(this);
-        rLabel.setText("Public Link Ready");
-        rLabel.setTextColor(Color.parseColor("#93C5FD"));
-        rLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        rLabel.setText("LINK READY");
+        rLabel.setTextColor(Color.parseColor("#7DD3FC"));
+        rLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
         rLabel.setTypeface(Typeface.DEFAULT_BOLD);
         resultCard.addView(rLabel);
 
+        resultMetaView = new TextView(this);
+        resultMetaView.setTextColor(Color.parseColor("#94A3B8"));
+        resultMetaView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        resultMetaView.setPadding(0, dp(2), 0, dp(4));
+        resultCard.addView(resultMetaView);
+
         resultUrlView = new TextView(this);
-        resultUrlView.setTextColor(Color.parseColor("#EEF2F7"));
-        resultUrlView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        resultUrlView.setTextColor(Color.parseColor("#F8FAFC"));
+        resultUrlView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
         resultUrlView.setTextIsSelectable(true);
-        resultUrlView.setPadding(0, dp(6), 0, dp(12));
+        resultUrlView.setPadding(0, dp(4), 0, dp(12));
         resultCard.addView(resultUrlView);
 
         LinearLayout actionRow = new LinearLayout(this);
         actionRow.setOrientation(LinearLayout.HORIZONTAL);
-        copyBtn = primaryButton("Copy Link");
-        copyBtn.setOnClickListener(v -> copyLastLink());
+        copyBtn = accentButton("Copy Link", "#2563EB", "#FFFFFF");
+        copyBtn.setOnClickListener(v -> copyText("RAM Burn Relay Link", lastPublicUrl, "Link copied!"));
         shareBtn = secondaryButton("Share Link");
         shareBtn.setOnClickListener(v -> shareLastLink());
         actionRow.addView(copyBtn, leftP);
@@ -215,19 +254,135 @@ public class MainActivity extends Activity {
         destroyBtn.setOnClickListener(v -> destroyLastLink());
         resultCard.addView(destroyBtn, matchWrap(0, dp(10), 0, 0));
 
-        card.addView(resultCard);
+        root.addView(resultCard, matchWrap(0, 0, 0, dp(12)));
 
-        TextView tip = new TextView(this);
-        tip.setText("Tip: You can share a video directly from Gallery or a URL from any app to RAM Link Relay. Free public hosts make links accessible to anyone with the URL.");
-        tip.setTextColor(Color.parseColor("#64748B"));
-        tip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-        tip.setPadding(0, dp(16), 0, 0);
-        tip.setGravity(Gravity.START);
-        card.addView(tip);
+        // 4. Your Own Server Card (Built-in + Script + Steps)
+        LinearLayout serverCard = cardContainer();
+        serverCard.addView(sectionTitle("YOUR OWN BURN RELAY SERVER"));
 
-        root.addView(card, matchWrap(0, 0, 0, 0));
+        serverStatusView = new TextView(this);
+        serverStatusView.setText("○ Local server stopped (tap below to run on this phone)");
+        serverStatusView.setTextColor(Color.parseColor("#94A3B8"));
+        serverStatusView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        serverStatusView.setPadding(dp(12), dp(9), dp(12), dp(9));
+        serverStatusView.setBackground(roundRect("#0B1018", "#253147", dp(10)));
+        serverCard.addView(serverStatusView, matchWrap(0, dp(6), 0, dp(10)));
+
+        LinearLayout srvBtnRow = new LinearLayout(this);
+        srvBtnRow.setOrientation(LinearLayout.HORIZONTAL);
+        toggleServerBtn = accentButton("Start Your Own Server", "#F97316", "#1C0A00");
+        toggleServerBtn.setOnClickListener(v -> toggleLocalServer());
+        copyScriptBtn = secondaryButton("Copy Server Script");
+        copyScriptBtn.setOnClickListener(v -> copyText("Burn Relay Script", LocalBurnRelayServer.getSetupScript(), "Server script copied!"));
+        srvBtnRow.addView(toggleServerBtn, leftP);
+        srvBtnRow.addView(copyScriptBtn, rightP);
+        serverCard.addView(srvBtnRow, matchWrap(0, 0, 0, dp(10)));
+
+        guideToggleBtn = secondaryButton("How to Get Your Own Server (Steps) ▾");
+        guideToggleBtn.setOnClickListener(v -> toggleGuide());
+        serverCard.addView(guideToggleBtn, matchWrap(0, 0, 0, 0));
+
+        guideContentView = new TextView(this);
+        guideContentView.setVisibility(View.GONE);
+        guideContentView.setTextColor(Color.parseColor("#CBD5E1"));
+        guideContentView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        guideContentView.setLineSpacing(dp(2), 1.0f);
+        guideContentView.setPadding(dp(12), dp(12), dp(12), dp(12));
+        guideContentView.setBackground(roundRect("#0B1018", "#253147", dp(10)));
+        guideContentView.setText(
+                "Option 1 — Right Inside This App (LAN / Wi-Fi)\n"
+                + "• Tap 'Start Your Own Server' above.\n"
+                + "• It starts a 2-view self-destruct server in RAM on port 8788 and fills the URL field automatically.\n"
+                + "• Keep the app open while your AI/PC on the same Wi-Fi fetches the link.\n\n"
+                + "Option 2 — Free on Termux / Laptop (1 Command)\n"
+                + "• Tap 'Copy Server Script' above and run it in Termux or terminal.\n"
+                + "• Or run: python3 server/burn_relay.py --host 0.0.0.0 --port 8788\n\n"
+                + "Option 3 — Public HTTPS Link (Works Anywhere)\n"
+                + "• Pair with Cloudflare Tunnel:\n"
+                + "  cloudflared tunnel --url http://127.0.0.1:8788\n"
+                + "• Or deploy the repo's server/ folder to Render, Railway, or Google Cloud Run (free tier).\n"
+                + "• Paste the https:// URL into 'Burn Relay Server URL' and select 'auto' or 'burn-relay'."
+        );
+        serverCard.addView(guideContentView, matchWrap(0, dp(10), 0, 0));
+
+        root.addView(serverCard, matchWrap(0, 0, 0, dp(12)));
+
+        // 5. Credits & Support Card
+        LinearLayout creditsCard = cardContainer();
+        creditsCard.addView(sectionTitle("CREDITS & SUPPORT"));
+
+        TextView creditsText = new TextView(this);
+        creditsText.setText(
+                "Built with care by Satyam (imursatyam) — open-source for everyone and every AI agent (GNU AGPL-3.0).\n\n"
+                + "If this app helps you, consider supporting via Chai below. "
+                + "I'm currently not feeling well medically, so any support helps a lot — and if you can't sponsor, simply wishing good health and recovery means the world. ❤️"
+        );
+        creditsText.setTextColor(Color.parseColor("#CBD5E1"));
+        creditsText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        creditsText.setLineSpacing(dp(2), 1.0f);
+        creditsCard.addView(creditsText, matchWrap(0, dp(6), 0, dp(12)));
+
+        LinearLayout creditBtnRow = new LinearLayout(this);
+        creditBtnRow.setOrientation(LinearLayout.HORIZONTAL);
+        Button chaiBtn = accentButton("☕ Buy me a Chai", "#F59E0B", "#1C1000");
+        chaiBtn.setOnClickListener(v -> openExternalUri(SUPPORT_URI, "No UPI app found to open support link."));
+        Button ghBtn = secondaryButton("GitHub Repo");
+        ghBtn.setOnClickListener(v -> openExternalUri(REPO_URL, "Could not open browser."));
+        creditBtnRow.addView(chaiBtn, leftP);
+        creditBtnRow.addView(ghBtn, rightP);
+        creditsCard.addView(creditBtnRow);
+
+        root.addView(creditsCard);
+
         scroll.addView(root);
         return scroll;
+    }
+
+    private void toggleGuide() {
+        guideOpen = !guideOpen;
+        guideContentView.setVisibility(guideOpen ? View.VISIBLE : View.GONE);
+        guideToggleBtn.setText(guideOpen
+                ? "How to Get Your Own Server (Steps) ▴"
+                : "How to Get Your Own Server (Steps) ▾");
+    }
+
+    private void toggleLocalServer() {
+        if (localServer.isRunning()) {
+            localServer.stop();
+            serverStatusView.setText("○ Local server stopped");
+            serverStatusView.setTextColor(Color.parseColor("#94A3B8"));
+            toggleServerBtn.setText("Start Your Own Server");
+            showStatus("On-device Burn Relay stopped (RAM wiped).", false);
+            return;
+        }
+        executor.execute(() -> {
+            try {
+                String lanUrl = localServer.start(LocalBurnRelayServer.DEFAULT_PORT);
+                mainHandler.post(() -> {
+                    serverStatusView.setText("● Running in RAM: " + lanUrl + " (2-view self-destruct)");
+                    serverStatusView.setTextColor(Color.parseColor("#86EFAC"));
+                    toggleServerBtn.setText("Stop Server");
+                    burnUrlInput.setText(lanUrl);
+                    hostSpinner.setSelection(1); // select burn-relay automatically
+                    showStatus("Your own Burn Relay server is live at " + lanUrl, false);
+                });
+            } catch (Exception e) {
+                mainHandler.post(() -> showStatus("Could not start local server: " + e.getMessage(), true));
+            }
+        });
+    }
+
+    private void startServerCheck() {
+        final String burnBase = burnUrlInput.getText().toString().trim();
+        setBusy(true);
+        showStatus("Checking active servers...", false);
+        executor.execute(() -> {
+            String report = RelayClient.checkServers(burnBase);
+            mainHandler.post(() -> {
+                showStatus("Server Status:\n" + report, false);
+                setBusy(false);
+            });
+        });
     }
 
     private void handleIncomingIntent(Intent intent) {
@@ -336,9 +491,11 @@ public class MainActivity extends Activity {
         lastDeleteUrl = res.deleteUrl;
         double mb = res.sizeBytes / (1024.0 * 1024.0);
         if (res.maxViews > 0) {
-            showStatus(String.format(Locale.US, "Done — %.2f MB in RAM (%d-view limit, self-destructs).", mb, res.maxViews), false);
+            showStatus(String.format(Locale.US, "Done — %.2f MB in RAM on %s (%d-view self-destruct).", mb, res.host, res.maxViews), false);
+            resultMetaView.setText(String.format(Locale.US, "Host: %s · %.2f MB · %d views max", res.host, mb, res.maxViews));
         } else {
             showStatus(String.format(Locale.US, "Done — %.2f MB uploaded via RAM to %s.", mb, res.host), false);
+            resultMetaView.setText(String.format(Locale.US, "Host: %s · %.2f MB", res.host, mb));
         }
         resultUrlView.setText(res.publicUrl);
         destroyBtn.setVisibility(res.deleteUrl.isEmpty() ? View.GONE : View.VISIBLE);
@@ -392,25 +549,26 @@ public class MainActivity extends Activity {
             statusView.setBackground(roundRect("#241316", "#7F1D1D", dp(10)));
         } else {
             statusView.setTextColor(Color.parseColor("#CBD5E1"));
-            statusView.setBackground(roundRect("#0D1016", "#252D3D", dp(10)));
+            statusView.setBackground(roundRect("#0B1018", "#253147", dp(10)));
         }
     }
 
     private void setBusy(boolean busy) {
         relayUrlBtn.setEnabled(!busy);
         pickFileBtn.setEnabled(!busy);
+        checkServersBtn.setEnabled(!busy);
         updateBtn.setEnabled(!busy);
         destroyBtn.setEnabled(!busy);
         hostSpinner.setEnabled(!busy);
         expireSpinner.setEnabled(!busy);
     }
 
-    private void copyLastLink() {
-        if (lastPublicUrl.isEmpty()) return;
+    private void copyText(String label, String text, String toastMsg) {
+        if (text == null || text.isEmpty()) return;
         ClipboardManager cb = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
         if (cb != null) {
-            cb.setPrimaryClip(ClipData.newPlainText("Public video link", lastPublicUrl));
-            Toast.makeText(this, "Copied public link", Toast.LENGTH_SHORT).show();
+            cb.setPrimaryClip(ClipData.newPlainText(label, text));
+            Toast.makeText(this, toastMsg, Toast.LENGTH_SHORT).show();
         }
     }
 
@@ -419,60 +577,96 @@ public class MainActivity extends Activity {
         Intent share = new Intent(Intent.ACTION_SEND);
         share.setType("text/plain");
         share.putExtra(Intent.EXTRA_TEXT, lastPublicUrl);
-        startActivity(Intent.createChooser(share, "Share public link"));
+        startActivity(Intent.createChooser(share, "Share RAM Burn Relay Link"));
+    }
+
+    private void openExternalUri(String uriStr, String fallbackToast) {
+        try {
+            Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(uriStr));
+            startActivity(intent);
+        } catch (Exception e) {
+            Toast.makeText(this, fallbackToast, Toast.LENGTH_SHORT).show();
+        }
     }
 
     private String queryDisplayName(Uri uri) {
-        try (Cursor c = getContentResolver().query(uri, null, null, null, null)) {
+        Cursor c = null;
+        try {
+            c = getContentResolver().query(uri, new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null);
             if (c != null && c.moveToFirst()) {
-                int idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME);
-                if (idx >= 0) {
-                    String n = c.getString(idx);
-                    if (n != null && !n.isEmpty()) return n;
-                }
+                String n = c.getString(0);
+                if (n != null && !n.trim().isEmpty()) return n.trim();
             }
         } catch (Exception ignored) {
-            // fall through
+        } finally {
+            if (c != null) c.close();
         }
         return "video.mp4";
     }
 
-    private static String extractFirstUrl(String text) {
-        for (String token : text.split("\\s+")) {
-            if (token.startsWith("https://") || token.startsWith("http://")) {
-                return token;
-            }
-        }
-        return null;
+    private String extractFirstUrl(String text) {
+        Matcher m = FIRST_URL.matcher(text);
+        return m.find() ? m.group(1) : null;
+    }
+
+    private LinearLayout cardContainer() {
+        LinearLayout c = new LinearLayout(this);
+        c.setOrientation(LinearLayout.VERTICAL);
+        c.setPadding(dp(16), dp(16), dp(16), dp(16));
+        c.setBackground(roundRect("#121926", "#1F2A3E", dp(16)));
+        return c;
+    }
+
+    private TextView sectionTitle(String text) {
+        TextView tv = new TextView(this);
+        tv.setText(text);
+        tv.setTextColor(Color.parseColor("#64748B"));
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        tv.setTypeface(Typeface.DEFAULT_BOLD);
+        tv.setPadding(0, 0, 0, dp(10));
+        return tv;
     }
 
     private TextView label(String text) {
         TextView tv = new TextView(this);
         tv.setText(text);
-        tv.setTextColor(Color.parseColor("#C7D0DF"));
-        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        tv.setTextColor(Color.parseColor("#94A3B8"));
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         return tv;
     }
 
-    private Spinner makeSpinner(String[] items) {
-        Spinner sp = new Spinner(this);
-        ArrayAdapter<String> adapter = new ArrayAdapter<>(this, android.R.layout.simple_spinner_item, items);
-        adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
-        sp.setAdapter(adapter);
-        sp.setBackground(roundRect("#0D1016", "#2E374B", dp(10)));
-        sp.setPadding(dp(8), dp(8), dp(8), dp(8));
-        return sp;
+    private EditText styledInput(String hint) {
+        EditText et = new EditText(this);
+        et.setHint(hint);
+        et.setHintTextColor(Color.parseColor("#475569"));
+        et.setTextColor(Color.parseColor("#F1F5F9"));
+        et.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+        et.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+        et.setSingleLine(true);
+        et.setPadding(dp(12), dp(11), dp(12), dp(11));
+        et.setBackground(roundRect("#0B1018", "#253147", dp(10)));
+        return et;
     }
 
-    private Button primaryButton(String text) {
+    private Spinner makeSpinner(String[] items) {
+        Spinner s = new Spinner(this);
+        ArrayAdapter<String> adapter = new ArrayAdapter<>(this, android.R.layout.simple_spinner_item, items);
+        adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        s.setAdapter(adapter);
+        s.setPadding(dp(8), dp(8), dp(8), dp(8));
+        s.setBackground(roundRect("#0B1018", "#253147", dp(10)));
+        return s;
+    }
+
+    private Button accentButton(String text, String bgHex, String fgHex) {
         Button b = new Button(this);
         b.setText(text);
         b.setAllCaps(false);
-        b.setTextColor(Color.WHITE);
-        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        b.setTextColor(Color.parseColor(fgHex));
         b.setTypeface(Typeface.DEFAULT_BOLD);
-        b.setBackground(roundRect("#3B82F6", "#3B82F6", dp(10)));
-        b.setPadding(dp(12), dp(12), dp(12), dp(12));
+        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+        b.setBackground(roundRect(bgHex, bgHex, dp(10)));
+        b.setPadding(dp(10), dp(11), dp(10), dp(11));
         return b;
     }
 
@@ -481,9 +675,9 @@ public class MainActivity extends Activity {
         b.setText(text);
         b.setAllCaps(false);
         b.setTextColor(Color.parseColor("#E2E8F0"));
-        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
-        b.setBackground(roundRect("#212938", "#33405A", dp(10)));
-        b.setPadding(dp(12), dp(12), dp(12), dp(12));
+        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        b.setBackground(roundRect("#1A2436", "#2D3B55", dp(10)));
+        b.setPadding(dp(10), dp(10), dp(10), dp(10));
         return b;
     }
 
@@ -492,33 +686,33 @@ public class MainActivity extends Activity {
         b.setText(text);
         b.setAllCaps(false);
         b.setTextColor(Color.parseColor("#FECACA"));
-        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
         b.setTypeface(Typeface.DEFAULT_BOLD);
-        b.setBackground(roundRect("#7F1D1D", "#991B1B", dp(10)));
-        b.setPadding(dp(12), dp(12), dp(12), dp(12));
+        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        b.setBackground(roundRect("#3B1219", "#991B1B", dp(10)));
+        b.setPadding(dp(10), dp(11), dp(10), dp(11));
         return b;
     }
 
     private GradientDrawable roundRect(String fillHex, String strokeHex, int radiusPx) {
         GradientDrawable d = new GradientDrawable();
         d.setColor(Color.parseColor(fillHex));
-        d.setStroke(dp(1), Color.parseColor(strokeHex));
         d.setCornerRadius(radiusPx);
+        d.setStroke(dp(1), Color.parseColor(strokeHex));
         return d;
     }
 
     private LinearLayout.LayoutParams matchWrap(int l, int t, int r, int b) {
-        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
         );
-        p.setMargins(l, t, r, b);
-        return p;
+        lp.setMargins(l, t, r, b);
+        return lp;
     }
 
-    private int dp(int v) {
-        return Math.round(TypedValue.applyDimension(
-                TypedValue.COMPLEX_UNIT_DIP, v, getResources().getDisplayMetrics()
-        ));
+    private int dp(int value) {
+        return (int) TypedValue.applyDimension(
+                TypedValue.COMPLEX_UNIT_DIP, value, getResources().getDisplayMetrics()
+        );
     }
 }

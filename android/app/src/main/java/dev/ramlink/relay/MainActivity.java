@@ -1,6 +1,7 @@
 package dev.ramlink.relay;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
@@ -50,6 +51,7 @@ public class MainActivity extends Activity {
     private static final int REQ_PICK_MEDIA = 1001;
     private static final String PREFS_NAME = "ram_burn_relay_prefs";
     private static final String KEY_DEVICE_TOKEN = "device_token";
+    private static final String KEY_DEVICE_ID = "device_id";
     private static final String KEY_PAIRED_URL = "paired_url";
     private static final String KEY_DIRECT_SHARE = "direct_share_auto";
     private static final String[] HOSTS = {
@@ -100,6 +102,7 @@ public class MainActivity extends Activity {
     private String lastHost = "";
     private int lastMaxViews = 0;
     private String deviceToken = "";
+    private String deviceId = "";
     private String pairedServerUrl = "";
     private boolean guideOpen = false;
 
@@ -108,8 +111,9 @@ public class MainActivity extends Activity {
         super.onCreate(savedInstanceState);
         prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
         deviceToken = prefs.getString(KEY_DEVICE_TOKEN, "");
+        deviceId = prefs.getString(KEY_DEVICE_ID, "");
         pairedServerUrl = prefs.getString(KEY_PAIRED_URL, "");
-        RelayClient.setActiveDeviceToken(deviceToken);
+        RelayClient.setActiveDeviceToken(deviceToken, pairedServerUrl);
         setContentView(buildUi());
         if (!pairedServerUrl.isEmpty() && burnUrlInput.getText().toString().trim().isEmpty()) {
             burnUrlInput.setText(pairedServerUrl);
@@ -166,7 +170,7 @@ public class MainActivity extends Activity {
 
         TextView subtitle = new TextView(this);
         String flavorTag = EmbeddedExtractor.isAvailable() ? "Full (yt-dlp)" : "Lite";
-        subtitle.setText("v1.3.0 · " + flavorTag + " · Built by imursatyam");
+        subtitle.setText("v1.4.0 · " + flavorTag + " · Built by imursatyam");
         subtitle.setTextColor(Color.parseColor("#38BDF8"));
         subtitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         subtitle.setPadding(0, dp(2), 0, 0);
@@ -480,17 +484,23 @@ public class MainActivity extends Activity {
         String type = intent.getType();
         if (type != null && type.startsWith("text/")) {
             String shared = intent.getStringExtra(Intent.EXTRA_TEXT);
+            intent.setAction(null);
             if (shared != null && !shared.trim().isEmpty()) {
                 String extracted = extractFirstUrl(shared);
                 urlInput.setText(extracted != null ? extracted : shared.trim());
-                if (extracted != null) {
-                    startUrlRelay(extracted);
-                }
+                showStatus("Link pasted from share sheet. Tap 'Fetch URL in RAM & Create Link' to upload.", false);
             }
         } else if (type != null && type.startsWith("video/")) {
             Uri uri = intent.getParcelableExtra(Intent.EXTRA_STREAM);
+            intent.setAction(null);
             if (uri != null) {
-                startUriRelay(uri);
+                String name = queryDisplayName(uri);
+                new AlertDialog.Builder(this)
+                        .setTitle("Upload Shared Video?")
+                        .setMessage("Send \"" + name + "\" into RAM and create a link using host \"" + HOSTS[hostSpinner.getSelectedItemPosition()] + "\"?")
+                        .setPositiveButton("Upload", (d, w) -> startUriRelay(uri))
+                        .setNegativeButton("Cancel", null)
+                        .show();
             }
         }
     }
@@ -508,6 +518,35 @@ public class MainActivity extends Activity {
         if (requestCode == REQ_PICK_MEDIA && resultCode == RESULT_OK && data != null && data.getData() != null) {
             startUriRelay(data.getData());
         }
+    }
+
+    private void confirmPublicFallback(RelayClient.PublicFallbackRequiredException req) {
+        final String expire = EXPIRIES[expireSpinner.getSelectedItemPosition()];
+        new AlertDialog.Builder(this)
+                .setTitle("Upload to Public Host?")
+                .setMessage(req.reason + "\n\nFree public hosts (tmpfiles, litterbox, etc.) make links accessible to anyone with the URL and do NOT delete after 2 views.\n\nUpload to a public host anyway?")
+                .setPositiveButton("Upload to Public Host", (d, w) -> {
+                    setBusy(true);
+                    showStatus("Uploading to active public host...", false);
+                    executor.execute(() -> {
+                        try {
+                            RelayClient.RelayResult res = RelayClient.uploadPublicFallback(
+                                    req.pendingData,
+                                    req.filename,
+                                    req.mimeType,
+                                    expire,
+                                    msg -> mainHandler.post(() -> showStatus(msg, false))
+                            );
+                            mainHandler.post(() -> showSuccess(res));
+                        } catch (Exception e) {
+                            mainHandler.post(() -> showStatus(e.getMessage() != null ? e.getMessage() : "Public upload failed.", true));
+                        } finally {
+                            mainHandler.post(() -> setBusy(false));
+                        }
+                    });
+                })
+                .setNegativeButton("Cancel", (d, w) -> showStatus("Upload cancelled (kept private — nothing sent to public hosts).", false))
+                .show();
     }
 
     private void startUrlRelay(String url) {
@@ -531,6 +570,8 @@ public class MainActivity extends Activity {
                         msg -> mainHandler.post(() -> showStatus(msg, false))
                 );
                 mainHandler.post(() -> showSuccess(res));
+            } catch (RelayClient.PublicFallbackRequiredException fallback) {
+                mainHandler.post(() -> confirmPublicFallback(fallback));
             } catch (Exception e) {
                 mainHandler.post(() -> showStatus(e.getMessage() != null ? e.getMessage() : "Relay failed.", true));
             } finally {
@@ -566,6 +607,8 @@ public class MainActivity extends Activity {
                         msg -> mainHandler.post(() -> showStatus(msg, false))
                 );
                 mainHandler.post(() -> showSuccess(res));
+            } catch (RelayClient.PublicFallbackRequiredException fallback) {
+                mainHandler.post(() -> confirmPublicFallback(fallback));
             } catch (Exception e) {
                 mainHandler.post(() -> showStatus(e.getMessage() != null ? e.getMessage() : "Upload failed.", true));
             } finally {
@@ -619,6 +662,11 @@ public class MainActivity extends Activity {
         }
     }
 
+    private boolean isPairedTarget(String baseUrl) {
+        if (deviceToken.isEmpty() || pairedServerUrl.isEmpty() || baseUrl == null) return false;
+        return baseUrl.replaceAll("/+$", "").equalsIgnoreCase(pairedServerUrl.replaceAll("/+$", ""));
+    }
+
     private void startBindWithOtp() {
         final String baseUrl = getTargetRelayUrl();
         final String otp = otpInput.getText().toString().trim();
@@ -638,10 +686,12 @@ public class MainActivity extends Activity {
                 RelayClient.PairResult res = RelayClient.bindWithOtp(baseUrl, otp, name);
                 mainHandler.post(() -> {
                     deviceToken = res.deviceToken;
+                    deviceId = res.deviceId;
                     pairedServerUrl = baseUrl.replaceAll("/+$", "");
-                    RelayClient.setActiveDeviceToken(deviceToken);
+                    RelayClient.setActiveDeviceToken(deviceToken, pairedServerUrl);
                     prefs.edit()
                             .putString(KEY_DEVICE_TOKEN, deviceToken)
+                            .putString(KEY_DEVICE_ID, deviceId)
                             .putString(KEY_PAIRED_URL, pairedServerUrl)
                             .apply();
                     otpInput.setText("");
@@ -673,6 +723,10 @@ public class MainActivity extends Activity {
             showStatus("Enter your Burn Relay Server URL (or start Your Own Server) first.", true);
             return;
         }
+        if (!isPairedTarget(baseUrl)) {
+            showStatus("Bind with this server's OTP first before minting a new OTP.", true);
+            return;
+        }
         setBusy(true);
         showStatus("Generating single-use 6-digit OTP...", false);
         executor.execute(() -> {
@@ -697,6 +751,10 @@ public class MainActivity extends Activity {
             showStatus("Enter your Burn Relay Server URL first.", true);
             return;
         }
+        if (!isPairedTarget(baseUrl)) {
+            showStatus("Bind with this server's OTP first to view connected devices.", true);
+            return;
+        }
         setBusy(true);
         executor.execute(() -> {
             try {
@@ -714,18 +772,33 @@ public class MainActivity extends Activity {
     }
 
     private void unpairDevice() {
+        final String oldUrl = pairedServerUrl;
+        final String oldToken = deviceToken;
+        final String oldId = deviceId;
         deviceToken = "";
+        deviceId = "";
         pairedServerUrl = "";
-        RelayClient.setActiveDeviceToken("");
-        prefs.edit().remove(KEY_DEVICE_TOKEN).remove(KEY_PAIRED_URL).apply();
+        RelayClient.setActiveDeviceToken("", "");
+        prefs.edit().remove(KEY_DEVICE_TOKEN).remove(KEY_DEVICE_ID).remove(KEY_PAIRED_URL).apply();
         directSendBtn.setVisibility(View.GONE);
         updatePairStatusUi(null);
-        showStatus("Device unpaired locally.", false);
+        showStatus("Unpairing device...", false);
+        if (!oldUrl.isEmpty() && !oldToken.isEmpty() && !oldId.isEmpty()) {
+            executor.execute(() -> {
+                boolean revoked = RelayClient.revokeDeviceOnServer(oldUrl, oldToken, oldId);
+                mainHandler.post(() -> showStatus(
+                        revoked ? "Device unpaired and removed from server." : "Device unpaired locally (server unreachable or already removed).",
+                        false
+                ));
+            });
+        } else {
+            showStatus("Device unpaired locally.", false);
+        }
     }
 
     private void sendLastLinkDirectToAi() {
         if (lastPublicUrl.isEmpty()) return;
-        final String baseUrl = getTargetRelayUrl();
+        final String baseUrl = pairedServerUrl;
         if (baseUrl.isEmpty() || deviceToken.isEmpty()) {
             showStatus("Pair with an AI server via OTP first to use Direct Share.", true);
             return;

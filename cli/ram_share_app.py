@@ -21,6 +21,7 @@ import json
 import shutil
 import subprocess
 import sys
+import threading
 from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlparse
@@ -111,25 +112,46 @@ def download_to_ram(
     cmd.append(url)
 
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    timed_out = threading.Event()
+
+    def _kill_on_timeout() -> None:
+        timed_out.set()
+        try:
+            proc.kill()
+        except OSError:
+            pass
+
+    watchdog = threading.Timer(timeout, _kill_on_timeout)
+    watchdog.daemon = True
+    watchdog.start()
+
     buf = bytearray()
     try:
         assert proc.stdout is not None
         while True:
             chunk = proc.stdout.read(64 * 1024)
+            if timed_out.is_set():
+                proc.wait(timeout=5)
+                raise RuntimeError("Timed out while streaming video into RAM.")
             if not chunk:
                 break
             buf.extend(chunk)
             if len(buf) > max_bytes:
+                watchdog.cancel()
                 proc.kill()
                 proc.wait(timeout=5)
                 raise RuntimeError(
                     f"Video exceeded the in-RAM limit ({max_bytes // (1024 * 1024)} MB)."
                 )
         _, stderr_bytes = proc.communicate(timeout=timeout)
+        if timed_out.is_set():
+            raise RuntimeError("Timed out while streaming video into RAM.")
     except subprocess.TimeoutExpired as exc:
         proc.kill()
         proc.wait(timeout=5)
         raise RuntimeError("Timed out while streaming video into RAM.") from exc
+    finally:
+        watchdog.cancel()
 
     if proc.returncode != 0:
         err = (stderr_bytes or b"").decode("utf-8", errors="replace").strip()
@@ -363,6 +385,21 @@ def make_handler(max_bytes: int, cookies_from_browser: str) -> type[BaseHTTPRequ
         def do_POST(self) -> None:  # noqa: N802
             if self.path != "/api/relay":
                 self._send_json(404, {"ok": False, "error": "Not found"})
+                return
+            host_hdr = (self.headers.get("Host") or "").strip().lower()
+            host_only = host_hdr.rsplit(":", 1)[0].strip("[]")
+            if host_only not in {"127.0.0.1", "localhost", "::1"}:
+                self._send_json(403, {"ok": False, "error": "Forbidden Host header."})
+                return
+            origin = (self.headers.get("Origin") or "").strip()
+            if origin:
+                origin_host = (urlparse(origin).hostname or "").lower()
+                if origin_host != host_only:
+                    self._send_json(403, {"ok": False, "error": "Cross-site Origin rejected."})
+                    return
+            ctype = (self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+            if ctype != "application/json":
+                self._send_json(415, {"ok": False, "error": "Content-Type must be application/json."})
                 return
             try:
                 length = int(self.headers.get("Content-Length", "0"))

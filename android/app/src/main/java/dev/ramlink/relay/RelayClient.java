@@ -362,6 +362,41 @@ public final class RelayClient {
         }
     }
 
+    public static final class PublicFallbackRequiredException extends IOException {
+        public final byte[] pendingData;
+        public final String filename;
+        public final String mimeType;
+        public final String reason;
+
+        public PublicFallbackRequiredException(String reason, byte[] pendingData, String filename, String mimeType) {
+            super(reason);
+            this.reason = reason;
+            this.pendingData = pendingData;
+            this.filename = filename;
+            this.mimeType = mimeType;
+        }
+    }
+
+    public static RelayResult uploadPublicFallback(
+            byte[] data,
+            String filename,
+            String mimeType,
+            String expire,
+            ProgressListener listener
+    ) throws IOException {
+        StringBuilder errors = new StringBuilder();
+        String[] candidates = {"tmpfiles", "litterbox", "uguu", "catbox", "0x0", "bashupload"};
+        for (String candidate : candidates) {
+            try {
+                listener.onStatus("Trying public host " + candidate + "...");
+                return uploadBytesInternal(data, filename, mimeType, candidate, expire, "", 0, listener);
+            } catch (Exception e) {
+                errors.append(candidate).append(": ").append(e.getMessage()).append("\n");
+            }
+        }
+        throw new IOException("All public hosts failed:\n" + errors.toString().trim());
+    }
+
     private static RelayResult uploadAuto(
             byte[] data,
             String filename,
@@ -371,30 +406,23 @@ public final class RelayClient {
             int maxViews,
             ProgressListener listener
     ) throws IOException {
-        StringBuilder errors = new StringBuilder();
         String base = (burnBaseUrl == null ? "" : burnBaseUrl.trim()).replaceAll("/+$", "");
+        String reason;
         if (isHttpsOrHttpUrl(base)) {
             listener.onStatus("Auto: checking Burn Relay (" + base + ")...");
             if (isBurnRelayHealthy(base)) {
                 try {
                     return uploadToBurnRelay(data, filename, mimeType, base, maxViews, listener);
                 } catch (Exception e) {
-                    errors.append("burn-relay: ").append(e.getMessage()).append("\n");
+                    reason = "Burn Relay upload failed: " + e.getMessage();
                 }
             } else {
-                errors.append("burn-relay: offline\n");
+                reason = "Burn Relay (" + base + ") is offline.";
             }
+        } else {
+            reason = "No Burn Relay server URL is configured.";
         }
-        String[] candidates = {"tmpfiles", "litterbox", "uguu", "catbox", "0x0", "bashupload"};
-        for (String candidate : candidates) {
-            try {
-                listener.onStatus("Auto: trying " + candidate + "...");
-                return uploadBytesInternal(data, filename, mimeType, candidate, expire, burnBaseUrl, maxViews, listener);
-            } catch (Exception e) {
-                errors.append(candidate).append(": ").append(e.getMessage()).append("\n");
-            }
-        }
-        throw new IOException("All hosts failed in auto mode:\n" + errors.toString().trim());
+        throw new PublicFallbackRequiredException(reason, data, filename, mimeType);
     }
 
     private static RelayResult uploadToBashupload(
@@ -447,9 +475,48 @@ public final class RelayClient {
     }
 
     private static volatile String activeDeviceToken = "";
+    private static volatile String activeDeviceTokenUrl = "";
 
-    public static void setActiveDeviceToken(String token) {
+    public static void setActiveDeviceToken(String token, String pairedBaseUrl) {
         activeDeviceToken = token != null ? token.trim() : "";
+        activeDeviceTokenUrl = normalizeOrigin(pairedBaseUrl);
+    }
+
+    private static String normalizeOrigin(String rawUrl) {
+        if (rawUrl == null) return "";
+        try {
+            URI uri = URI.create(rawUrl.trim());
+            String scheme = uri.getScheme();
+            String host = uri.getHost();
+            if (scheme == null || host == null) return "";
+            int port = uri.getPort();
+            return scheme.toLowerCase(Locale.US) + "://" + host.toLowerCase(Locale.US) + (port > 0 ? ":" + port : "");
+        } catch (IllegalArgumentException e) {
+            return "";
+        }
+    }
+
+    public static boolean revokeDeviceOnServer(String rawBaseUrl, String deviceToken, String deviceId) {
+        if (deviceId == null || deviceId.trim().isEmpty() || deviceToken == null || deviceToken.trim().isEmpty()) {
+            return false;
+        }
+        String baseUrl = (rawBaseUrl == null ? "" : rawBaseUrl.trim()).replaceAll("/+$", "");
+        if (!isHttpsOrHttpUrl(baseUrl)) return false;
+        HttpURLConnection conn = null;
+        try {
+            conn = (HttpURLConnection) new URL(baseUrl + "/devices/" + deviceId.trim()).openConnection();
+            conn.setRequestMethod("DELETE");
+            conn.setConnectTimeout(CONNECT_TIMEOUT_MS);
+            conn.setReadTimeout(READ_TIMEOUT_MS);
+            conn.setRequestProperty("User-Agent", USER_AGENT);
+            conn.setRequestProperty("X-Device-Token", deviceToken.trim());
+            int code = conn.getResponseCode();
+            return code >= 200 && code < 300;
+        } catch (Exception e) {
+            return false;
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
     }
 
     public static final class PairResult {
@@ -657,7 +724,8 @@ public final class RelayClient {
         conn.setRequestProperty("X-Max-Views", String.valueOf(safeViews));
         conn.setRequestProperty("X-TTL-Seconds", "600");
         String tok = activeDeviceToken;
-        if (tok != null && !tok.isEmpty()) {
+        String targetOrigin = normalizeOrigin(baseUrl);
+        if (tok != null && !tok.isEmpty() && !activeDeviceTokenUrl.isEmpty() && activeDeviceTokenUrl.equals(targetOrigin)) {
             conn.setRequestProperty("X-Device-Token", tok);
         }
         conn.setFixedLengthStreamingMode(data.length);

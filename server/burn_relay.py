@@ -90,6 +90,15 @@ class BurnStore:
         self._total_bytes -= len(item.data)
         return True
 
+    def has_capacity(self, size: int) -> bool:
+        """Check per-item and total RAM budget before reading an upload body."""
+        if size <= 0 or size > self.max_item_bytes:
+            return False
+        now = time.monotonic()
+        with self._lock:
+            self._evict_expired_locked(now)
+            return self._total_bytes + size <= self.max_total_bytes
+
     def put(
         self,
         data: bytes,
@@ -407,6 +416,8 @@ HTML_UI = """<!doctype html>
       <h2>2-Side OTP Device Pairing (Max 4 Devices)</h2>
       <p class="sub">Generate a single-use 6-digit OTP and enter it in the <strong>RAM Burn Relay</strong> app or another AI agent to bind securely.</p>
       <div id="devstat" class="meta">Connected devices: loading...</div>
+      <label for="admintok">Admin / Upload Token (from server terminal)</label>
+      <input id="admintok" type="password" placeholder="Paste token printed in terminal">
       <button id="otpbtn" class="secondary" type="button">Generate 6-Digit Pairing OTP</button>
       <div id="otpbox" class="otp" style="display:none"></div>
       <div id="otpmeta" class="meta"></div>
@@ -421,6 +432,7 @@ HTML_UI = """<!doctype html>
     const otpBtn = document.getElementById('otpbtn');
     const otpBox = document.getElementById('otpbox');
     const otpMeta = document.getElementById('otpmeta');
+    const adminTokInput = document.getElementById('admintok');
     const devStat = document.getElementById('devstat');
     let lastViewUrl = '';
     let lastDeleteUrl = '';
@@ -439,7 +451,9 @@ HTML_UI = """<!doctype html>
     otpBtn.addEventListener('click', async () => {
       otpBtn.disabled = true;
       try {
-        const res = await fetch('/pair/otp', { method: 'POST' });
+        const tok = (adminTokInput.value || '').trim();
+        const headers = tok ? { 'X-Upload-Token': tok } : {};
+        const res = await fetch('/pair/otp', { method: 'POST', headers });
         const data = await res.json();
         if (!data.ok) {
           otpBox.style.display = 'none';
@@ -546,11 +560,15 @@ def make_handler(
     inbox: DirectInbox | None = None,
     upload_token: str = "",
     require_pairing: bool = False,
+    public_url: str = "",
 ) -> type[BaseHTTPRequestHandler]:
     pairing_store = pairing if pairing is not None else PairingStore(DEFAULT_MAX_DEVICES)
     inbox_store = inbox if inbox is not None else DirectInbox(MAX_INBOX_ITEMS)
+    clean_public_url = (public_url or "").strip().rstrip("/")
 
     class BurnHandler(BaseHTTPRequestHandler):
+        timeout = 30
+
         def _send_json(self, status: int, payload: dict[str, Any]) -> None:
             raw = json.dumps(payload).encode("utf-8")
             self.send_response(status)
@@ -561,10 +579,6 @@ def make_handler(
             self.send_header("Content-Length", str(len(raw)))
             self.end_headers()
             self.wfile.write(raw)
-
-        def _is_loopback(self) -> bool:
-            host = self.client_address[0] if self.client_address else ""
-            return host in {"127.0.0.1", "::1"}
 
         def _extract_bearer(self) -> str:
             auth = self.headers.get("Authorization", "").strip()
@@ -609,6 +623,14 @@ def make_handler(
                 return False, None
             return True, None
 
+        def _external_base_url(self) -> str:
+            if clean_public_url:
+                return clean_public_url
+            forwarded = self.headers.get("X-Forwarded-Proto", "").split(",", 1)[0].strip().lower()
+            scheme = "https" if forwarded == "https" else "http"
+            host_hdr = self.headers.get("Host", "127.0.0.1").strip()
+            return f"{scheme}://{host_hdr}"
+
         def do_GET(self) -> None:  # noqa: N802
             path = urlparse(self.path).path
             if path in {"/", "/index.html"}:
@@ -639,8 +661,8 @@ def make_handler(
 
             if path == "/devices":
                 dev = self._extract_device()
-                if dev is None and not self._has_admin_token() and not self._is_loopback():
-                    self._send_json(401, {"ok": False, "error": "Pairing required (X-Device-Token)."})
+                if dev is None and not self._has_admin_token():
+                    self._send_json(401, {"ok": False, "error": "Paired X-Device-Token or admin token required."})
                     return
                 devices = pairing_store.list_devices()
                 self._send_json(
@@ -656,8 +678,8 @@ def make_handler(
 
             if path == "/inbox/poll":
                 dev = self._extract_device()
-                if dev is None and not self._has_admin_token() and not (self._is_loopback() and not require_pairing):
-                    self._send_json(401, {"ok": False, "error": "Pairing required to poll Direct Share inbox."})
+                if dev is None and not self._has_admin_token():
+                    self._send_json(401, {"ok": False, "error": "Paired X-Device-Token or admin token required to poll inbox."})
                     return
                 items = inbox_store.pop_all()
                 self._send_json(
@@ -709,8 +731,8 @@ def make_handler(
 
             if path == "/pair/otp":
                 dev = self._extract_device()
-                if dev is None and not self._has_admin_token() and not self._is_loopback():
-                    self._send_json(401, {"ok": False, "error": "Must be localhost, paired device, or use upload token to issue OTP."})
+                if dev is None and not self._has_admin_token():
+                    self._send_json(401, {"ok": False, "error": "Paired X-Device-Token or admin token required to issue OTP."})
                     return
                 try:
                     otp, expires_in = pairing_store.issue_otp()
@@ -796,6 +818,15 @@ def make_handler(
                     },
                 )
                 return
+            if not store.has_capacity(length):
+                self._send_json(
+                    413,
+                    {
+                        "ok": False,
+                        "error": "Server RAM budget is full; try again after active links expire.",
+                    },
+                )
+                return
 
             try:
                 max_views = int(self.headers.get("X-Max-Views", str(default_max_views)))
@@ -828,11 +859,11 @@ def make_handler(
             direct_share = self.headers.get("X-Direct-Share", "").strip().lower() in {"1", "true", "yes"}
             shared_to_inbox = False
             if direct_share:
-                host_hdr = self.headers.get("Host", "127.0.0.1")
+                base_url = self._external_base_url()
                 inbox_store.push(
                     {
-                        "view_url": f"http://{host_hdr}/v/{token}",
-                        "delete_url": f"http://{host_hdr}/d/{item.delete_token}",
+                        "view_url": f"{base_url}/v/{token}",
+                        "delete_url": f"{base_url}/d/{item.delete_token}",
                         "host": "burn-relay",
                         "filename": item.filename,
                         "max_views": item.max_views,
@@ -864,8 +895,8 @@ def make_handler(
                 return
             if path.startswith("/devices/"):
                 dev = self._extract_device()
-                if dev is None and not self._has_admin_token() and not self._is_loopback():
-                    self._send_json(401, {"ok": False, "error": "Unauthorized."})
+                if dev is None and not self._has_admin_token():
+                    self._send_json(401, {"ok": False, "error": "Unauthorized: paired X-Device-Token or admin token required."})
                     return
                 device_id = path[len("/devices/"):].strip("/")
                 removed = pairing_store.revoke(device_id)
@@ -912,7 +943,12 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--upload-token",
         default=os.environ.get("BURN_UPLOAD_TOKEN", ""),
-        help="Optional secret token required for POST /upload (or set BURN_UPLOAD_TOKEN).",
+        help="Secret token required for pairing admin actions and (if set) uploads.",
+    )
+    p.add_argument(
+        "--public-url",
+        default=os.environ.get("BURN_PUBLIC_URL", ""),
+        help="Optional public base URL (e.g. https://relay.example.com) for Direct Share links.",
     )
     p.add_argument(
         "--require-pairing",
@@ -931,6 +967,7 @@ def main(argv: list[str] | None = None) -> int:
     pairing = PairingStore(max_devices=args.max_devices)
     inbox = DirectInbox()
     initial_otp, otp_ttl = pairing.issue_otp()
+    admin_token = args.upload_token or secrets.token_urlsafe(24)
 
     server = ThreadingHTTPServer(
         (args.host, args.port),
@@ -940,8 +977,9 @@ def main(argv: list[str] | None = None) -> int:
             args.ttl_seconds,
             pairing=pairing,
             inbox=inbox,
-            upload_token=args.upload_token,
+            upload_token=admin_token,
             require_pairing=args.require_pairing,
+            public_url=args.public_url,
         ),
     )
     print(
@@ -952,6 +990,7 @@ def main(argv: list[str] | None = None) -> int:
         f"Initial 6-digit Pairing OTP: {initial_otp} "
         f"(expires in {otp_ttl}s, max {pairing.max_devices} devices)"
     )
+    print(f"Admin / Upload Token: {admin_token}")
     if args.require_pairing:
         print("Strict pairing mode ON: only paired devices can upload or use Direct Share.")
     print("Press Ctrl+C to stop.")

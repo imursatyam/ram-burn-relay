@@ -11,12 +11,20 @@ import burn_relay as br
 
 class TestBurnRelay(unittest.TestCase):
     def setUp(self) -> None:
+        self.admin_token = "test-admin-secret-token"
         self.store = br.BurnStore(max_item_bytes=1024 * 1024, max_total_bytes=2 * 1024 * 1024)
         self.pairing = br.PairingStore(max_devices=4)
         self.inbox = br.DirectInbox()
         self.server = ThreadingHTTPServer(
             ("127.0.0.1", 0),
-            br.make_handler(self.store, 2, 60, pairing=self.pairing, inbox=self.inbox),
+            br.make_handler(
+                self.store,
+                2,
+                60,
+                pairing=self.pairing,
+                inbox=self.inbox,
+                upload_token=self.admin_token,
+            ),
         )
         self.port = self.server.server_address[1]
         self.base = f"http://127.0.0.1:{self.port}"
@@ -27,18 +35,24 @@ class TestBurnRelay(unittest.TestCase):
         self.server.shutdown()
         self.server.server_close()
 
-    def _upload(self, data: bytes, max_views: int = 2, ttl: int = 60, ctype: str = "video/mp4") -> dict:
-        req = Request(
-            f"{self.base}/upload",
-            data=data,
-            headers={
-                "Content-Type": ctype,
-                "X-Filename": "clip.mp4",
-                "X-Max-Views": str(max_views),
-                "X-TTL-Seconds": str(ttl),
-            },
-            method="POST",
-        )
+    def _upload(
+        self,
+        data: bytes,
+        max_views: int = 2,
+        ttl: int = 60,
+        ctype: str = "video/mp4",
+        extra_headers: dict | None = None,
+    ) -> dict:
+        hdrs = {
+            "Content-Type": ctype,
+            "X-Filename": "clip.mp4",
+            "X-Max-Views": str(max_views),
+            "X-TTL-Seconds": str(ttl),
+            "X-Upload-Token": self.admin_token,
+        }
+        if extra_headers:
+            hdrs.update(extra_headers)
+        req = Request(f"{self.base}/upload", data=data, headers=hdrs, method="POST")
         with urlopen(req) as resp:
             self.assertEqual(resp.status, 201)
             return json.loads(resp.read().decode("utf-8"))
@@ -110,7 +124,7 @@ class TestBurnRelay(unittest.TestCase):
         req = Request(
             f"{self.base}/upload",
             data=b"A" * (1024 * 1024 + 1),
-            headers={"Content-Type": "video/mp4"},
+            headers={"Content-Type": "video/mp4", "X-Upload-Token": self.admin_token},
             method="POST",
         )
         try:
@@ -124,12 +138,34 @@ class TestBurnRelay(unittest.TestCase):
                 errno = getattr(getattr(exc, "reason", None), "errno", None)
             self.assertIn(errno, (32, 54, 104))
 
+    def test_tunnel_loopback_cannot_pair_or_read_without_token(self) -> None:
+        # Even from 127.0.0.1 (as cloudflared forwards), unauthenticated requests MUST get 401.
+        code, _ = self._json_req("/pair/otp", method="POST")
+        self.assertEqual(code, 401)
+        code, _ = self._json_req("/devices", method="GET")
+        self.assertEqual(code, 401)
+        code, _ = self._json_req("/inbox/poll", method="GET")
+        self.assertEqual(code, 401)
+        code, _ = self._json_req("/devices/deadbeef", method="DELETE")
+        self.assertEqual(code, 401)
+
+    def test_direct_share_respects_forwarded_https(self) -> None:
+        self._upload(
+            b"HTTPS_CLIP",
+            extra_headers={"X-Direct-Share": "true", "X-Forwarded-Proto": "https"},
+        )
+        code, poll = self._json_req("/inbox/poll", headers={"X-Upload-Token": self.admin_token})
+        self.assertEqual(code, 200)
+        self.assertEqual(len(poll["items"]), 1)
+        self.assertTrue(poll["items"][0]["view_url"].startswith("https://"))
+        self.assertTrue(poll["items"][0]["delete_url"].startswith("https://"))
+
     def test_otp_pairing_four_device_limit_and_direct_share(self) -> None:
-        # Pair 4 devices (1 phone + 3 AI models)
+        admin_hdr = {"X-Upload-Token": self.admin_token}
         tokens = []
         ids = []
         for i in range(4):
-            code, otp_resp = self._json_req("/pair/otp", method="POST")
+            code, otp_resp = self._json_req("/pair/otp", method="POST", headers=admin_hdr)
             self.assertEqual(code, 200)
             otp = otp_resp["otp"]
             self.assertEqual(len(otp), 6)
@@ -145,11 +181,9 @@ class TestBurnRelay(unittest.TestCase):
             tokens.append(bind_resp["device_token"])
             ids.append(bind_resp["device_id"])
 
-        # 5th OTP must be rejected (4-device cap)
-        code, _ = self._json_req("/pair/otp", method="POST")
+        code, _ = self._json_req("/pair/otp", method="POST", headers=admin_hdr)
         self.assertEqual(code, 409)
 
-        # /devices shows 4 devices without leaking tokens
         code, dev_list = self._json_req("/devices", headers={"X-Device-Token": tokens[0]})
         self.assertEqual(code, 200)
         self.assertEqual(dev_list["connected_devices"], 4)
@@ -157,8 +191,7 @@ class TestBurnRelay(unittest.TestCase):
             self.assertNotIn("device_token", d)
             self.assertNotIn("token", d)
 
-        # Direct Share push from phone -> poll by AI (single-delivery)
-        code, push_resp = self._json_req(
+        code, _ = self._json_req(
             "/inbox/push",
             method="POST",
             body={"view_url": "https://tmpfiles.org/dl/demo.mp4", "host": "tmpfiles", "filename": "demo.mp4"},
@@ -173,7 +206,6 @@ class TestBurnRelay(unittest.TestCase):
         self.assertEqual(code, 200)
         self.assertEqual(len(poll2["items"]), 0)
 
-        # Revoke 1 device -> drops count to 3
         code, _ = self._json_req(f"/devices/{ids[3]}", method="DELETE", headers={"X-Device-Token": tokens[0]})
         self.assertEqual(code, 200)
         self.assertEqual(self.pairing.count(), 3)
@@ -188,12 +220,10 @@ class TestBurnRelay(unittest.TestCase):
         t.start()
         try:
             url = f"http://127.0.0.1:{srv.server_address[1]}/upload"
-            # Without token -> 401
             req_no = Request(url, data=b"HI", headers={"Content-Type": "video/mp4"}, method="POST")
             with self.assertRaises(HTTPError) as ctx:
                 urlopen(req_no)
             self.assertEqual(ctx.exception.code, 401)
-            # With token -> 201
             req_ok = Request(
                 url,
                 data=b"HI",

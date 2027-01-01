@@ -204,9 +204,9 @@ public final class LocalBurnRelayServer {
                 + "fi\n"
                 + "cd ram-burn-relay\n"
                 + "echo 'Starting RAM Burn Relay (2-view self-destruct, 6-digit OTP pairing, max 4 devices)...'\n"
-                + "python3 server/burn_relay.py --host 0.0.0.0 --port 8788 --max-views 2 --ttl-seconds 600\n"
+                + "python3 server/burn_relay.py --host 0.0.0.0 --port 8788 --max-views 2 --ttl-seconds 600 --require-pairing\n"
                 + "# Optional public HTTPS link: cloudflared tunnel --url http://127.0.0.1:8788\n"
-                + "# Optional strict lock: add --require-pairing\n";
+                + "# Note: Add --public-url https://your-tunnel-url so Direct Share links use https://\n";
     }
 
     private void acceptLoop() {
@@ -278,8 +278,8 @@ public final class LocalBurnRelayServer {
 
             if ("POST".equals(method) && "/pair/otp".equals(path)) {
                 Device dev = verifyDevice(extractToken(headers));
-                if (dev == null && !isLoopback) {
-                    sendJson(out, 401, "Unauthorized", "{\"ok\":false,\"error\":\"Pairing required to issue OTP\"}");
+                if (dev == null) {
+                    sendJson(out, 401, "Unauthorized", "{\"ok\":false,\"error\":\"Paired X-Device-Token required to issue OTP over HTTP\"}");
                     return;
                 }
                 String otp = issueOtpLocal();
@@ -308,8 +308,8 @@ public final class LocalBurnRelayServer {
 
             if ("GET".equals(method) && "/devices".equals(path)) {
                 Device dev = verifyDevice(extractToken(headers));
-                if (dev == null && !isLoopback) {
-                    sendJson(out, 401, "Unauthorized", "{\"ok\":false,\"error\":\"Pairing required\"}");
+                if (dev == null) {
+                    sendJson(out, 401, "Unauthorized", "{\"ok\":false,\"error\":\"Paired X-Device-Token required\"}");
                     return;
                 }
                 sendJson(out, 200, "OK", buildDevicesJson());
@@ -318,8 +318,8 @@ public final class LocalBurnRelayServer {
 
             if ("DELETE".equals(method) && path.startsWith("/devices/")) {
                 Device dev = verifyDevice(extractToken(headers));
-                if (dev == null && !isLoopback) {
-                    sendJson(out, 401, "Unauthorized", "{\"ok\":false,\"error\":\"Unauthorized\"}");
+                if (dev == null) {
+                    sendJson(out, 401, "Unauthorized", "{\"ok\":false,\"error\":\"Paired X-Device-Token required\"}");
                     return;
                 }
                 String id = path.substring(9).trim();
@@ -333,8 +333,8 @@ public final class LocalBurnRelayServer {
 
             if ("POST".equals(method) && "/inbox/push".equals(path)) {
                 Device dev = verifyDevice(extractToken(headers));
-                if (dev == null && !isLoopback) {
-                    sendJson(out, 401, "Unauthorized", "{\"ok\":false,\"error\":\"Pairing required\"}");
+                if (dev == null) {
+                    sendJson(out, 401, "Unauthorized", "{\"ok\":false,\"error\":\"Paired X-Device-Token required\"}");
                     return;
                 }
                 long len = parseLong(headers.get("content-length"), -1);
@@ -354,7 +354,7 @@ public final class LocalBurnRelayServer {
                         body.optString("host", "burn-relay"),
                         sanitizeFilename(body.optString("filename", "video.mp4")),
                         body.optInt("max_views", 0),
-                        dev != null ? dev.name + " (" + dev.role + ")" : "app"
+                        dev.name + " (" + dev.role + ")"
                 );
                 sendJson(out, 201, "Created", "{\"ok\":true,\"connected_devices\":" + getDeviceCount() + ",\"max_devices\":" + MAX_DEVICES + "}");
                 return;
@@ -362,8 +362,8 @@ public final class LocalBurnRelayServer {
 
             if ("GET".equals(method) && "/inbox/poll".equals(path)) {
                 Device dev = verifyDevice(extractToken(headers));
-                if (dev == null && !isLoopback) {
-                    sendJson(out, 401, "Unauthorized", "{\"ok\":false,\"error\":\"Pairing required\"}");
+                if (dev == null) {
+                    sendJson(out, 401, "Unauthorized", "{\"ok\":false,\"error\":\"Paired X-Device-Token required\"}");
                     return;
                 }
                 sendJson(out, 200, "OK", popInboxJson());
@@ -371,6 +371,11 @@ public final class LocalBurnRelayServer {
             }
 
             if ("POST".equals(method) && "/upload".equals(path)) {
+                Device dev = verifyDevice(extractToken(headers));
+                if (dev == null) {
+                    sendJson(out, 401, "Unauthorized", "{\"ok\":false,\"error\":\"Paired X-Device-Token required to upload\"}");
+                    return;
+                }
                 long contentLen = parseLong(headers.get("content-length"), -1);
                 if (contentLen <= 0) {
                     sendJson(out, 400, "Bad Request", "{\"ok\":false,\"error\":\"Missing or empty Content-Length\"}");
@@ -427,7 +432,7 @@ public final class LocalBurnRelayServer {
                 if (removed) {
                     sendJson(out, 200, "OK", "{\"ok\":true,\"destroyed\":true}");
                 } else {
-                    sendJson(out, 404, "Not Found", "{\"ok\":false,\"error\":\"Token not found or already destroyed\"}");
+                    sendJson(out, 410, "Gone", "{\"ok\":false,\"error\":\"Already destroyed or expired.\"}");
                 }
                 return;
             }

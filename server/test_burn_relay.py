@@ -12,7 +12,12 @@ import burn_relay as br
 class TestBurnRelay(unittest.TestCase):
     def setUp(self) -> None:
         self.store = br.BurnStore(max_item_bytes=1024 * 1024, max_total_bytes=2 * 1024 * 1024)
-        self.server = ThreadingHTTPServer(("127.0.0.1", 0), br.make_handler(self.store, 2, 60))
+        self.pairing = br.PairingStore(max_devices=4)
+        self.inbox = br.DirectInbox()
+        self.server = ThreadingHTTPServer(
+            ("127.0.0.1", 0),
+            br.make_handler(self.store, 2, 60, pairing=self.pairing, inbox=self.inbox),
+        )
         self.port = self.server.server_address[1]
         self.base = f"http://127.0.0.1:{self.port}"
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
@@ -22,12 +27,12 @@ class TestBurnRelay(unittest.TestCase):
         self.server.shutdown()
         self.server.server_close()
 
-    def _upload(self, data: bytes, max_views: int = 2, ttl: int = 60) -> dict:
+    def _upload(self, data: bytes, max_views: int = 2, ttl: int = 60, ctype: str = "video/mp4") -> dict:
         req = Request(
             f"{self.base}/upload",
             data=data,
             headers={
-                "Content-Type": "video/mp4",
+                "Content-Type": ctype,
                 "X-Filename": "clip.mp4",
                 "X-Max-Views": str(max_views),
                 "X-TTL-Seconds": str(ttl),
@@ -38,27 +43,48 @@ class TestBurnRelay(unittest.TestCase):
             self.assertEqual(resp.status, 201)
             return json.loads(resp.read().decode("utf-8"))
 
+    def _json_req(self, path: str, method: str = "GET", body: dict | None = None, headers: dict | None = None) -> tuple[int, dict]:
+        data = json.dumps(body).encode("utf-8") if body is not None else None
+        hdrs = {"Content-Type": "application/json"}
+        if headers:
+            hdrs.update(headers)
+        req = Request(f"{self.base}{path}", data=data, headers=hdrs, method=method)
+        try:
+            with urlopen(req) as resp:
+                return resp.status, json.loads(resp.read().decode("utf-8"))
+        except HTTPError as exc:
+            return exc.code, json.loads(exc.read().decode("utf-8"))
+
     def test_two_view_limit_then_destroyed(self) -> None:
         meta = self._upload(b"HELLO_VIDEO_BYTES", max_views=2)
         view_url = self.base + meta["view_path"]
 
-        # View 1 -> 200, 1 remaining
         with urlopen(view_url) as r1:
             self.assertEqual(r1.status, 200)
             self.assertEqual(r1.read(), b"HELLO_VIDEO_BYTES")
             self.assertEqual(r1.headers.get("X-Views-Remaining"), "1")
+            self.assertEqual(r1.headers.get("X-Content-Type-Options"), "nosniff")
+            self.assertIn("sandbox", r1.headers.get("Content-Security-Policy", ""))
 
-        # View 2 -> 200, 0 remaining (now wiped from RAM)
         with urlopen(view_url) as r2:
             self.assertEqual(r2.status, 200)
             self.assertEqual(r2.read(), b"HELLO_VIDEO_BYTES")
             self.assertEqual(r2.headers.get("X-Views-Remaining"), "0")
 
-        # View 3 -> 410 Gone
         with self.assertRaises(HTTPError) as ctx:
             urlopen(view_url)
         self.assertEqual(ctx.exception.code, 410)
         self.assertEqual(self.store.active_count(), 0)
+
+    def test_xss_html_forced_attachment(self) -> None:
+        meta = self._upload(b"<script>alert(1)</script>", max_views=2, ctype="text/html")
+        view_url = self.base + meta["view_path"]
+        with urlopen(view_url) as resp:
+            self.assertEqual(resp.status, 200)
+            self.assertEqual(resp.headers.get("Content-Type"), "application/octet-stream")
+            self.assertIn("attachment", resp.headers.get("Content-Disposition", ""))
+            self.assertEqual(resp.headers.get("X-Content-Type-Options"), "nosniff")
+            self.assertEqual(resp.headers.get("Referrer-Policy"), "no-referrer")
 
     def test_manual_destroy_wipes_immediately(self) -> None:
         meta = self._upload(b"SECRET_CLIP", max_views=2)
@@ -93,13 +119,92 @@ class TestBurnRelay(unittest.TestCase):
         except HTTPError as exc:
             self.assertEqual(exc.code, 413)
         except OSError as exc:
-            # On Linux/macOS, the server may send 413 + close the socket before the client
-            # finishes writing the full oversize body, causing BrokenPipeError (32) or
-            # ConnectionResetError (54/104), possibly wrapped inside urllib's URLError.
             errno = exc.errno
             if errno is None:
                 errno = getattr(getattr(exc, "reason", None), "errno", None)
             self.assertIn(errno, (32, 54, 104))
+
+    def test_otp_pairing_four_device_limit_and_direct_share(self) -> None:
+        # Pair 4 devices (1 phone + 3 AI models)
+        tokens = []
+        ids = []
+        for i in range(4):
+            code, otp_resp = self._json_req("/pair/otp", method="POST")
+            self.assertEqual(code, 200)
+            otp = otp_resp["otp"]
+            self.assertEqual(len(otp), 6)
+
+            code, bind_resp = self._json_req(
+                "/pair/bind",
+                method="POST",
+                body={"otp": otp, "device_name": f"Dev-{i}", "role": "app" if i == 0 else "ai"},
+            )
+            self.assertEqual(code, 200)
+            self.assertEqual(bind_resp["connected_devices"], i + 1)
+            self.assertEqual(bind_resp["max_devices"], 4)
+            tokens.append(bind_resp["device_token"])
+            ids.append(bind_resp["device_id"])
+
+        # 5th OTP must be rejected (4-device cap)
+        code, _ = self._json_req("/pair/otp", method="POST")
+        self.assertEqual(code, 409)
+
+        # /devices shows 4 devices without leaking tokens
+        code, dev_list = self._json_req("/devices", headers={"X-Device-Token": tokens[0]})
+        self.assertEqual(code, 200)
+        self.assertEqual(dev_list["connected_devices"], 4)
+        for d in dev_list["devices"]:
+            self.assertNotIn("device_token", d)
+            self.assertNotIn("token", d)
+
+        # Direct Share push from phone -> poll by AI (single-delivery)
+        code, push_resp = self._json_req(
+            "/inbox/push",
+            method="POST",
+            body={"view_url": "https://tmpfiles.org/dl/demo.mp4", "host": "tmpfiles", "filename": "demo.mp4"},
+            headers={"X-Device-Token": tokens[0]},
+        )
+        self.assertEqual(code, 201)
+        code, poll1 = self._json_req("/inbox/poll", headers={"X-Device-Token": tokens[1]})
+        self.assertEqual(code, 200)
+        self.assertEqual(len(poll1["items"]), 1)
+        self.assertEqual(poll1["items"][0]["view_url"], "https://tmpfiles.org/dl/demo.mp4")
+        code, poll2 = self._json_req("/inbox/poll", headers={"X-Device-Token": tokens[1]})
+        self.assertEqual(code, 200)
+        self.assertEqual(len(poll2["items"]), 0)
+
+        # Revoke 1 device -> drops count to 3
+        code, _ = self._json_req(f"/devices/{ids[3]}", method="DELETE", headers={"X-Device-Token": tokens[0]})
+        self.assertEqual(code, 200)
+        self.assertEqual(self.pairing.count(), 3)
+
+    def test_upload_token_enforced_when_configured(self) -> None:
+        store = br.BurnStore(max_item_bytes=1024 * 1024, max_total_bytes=2 * 1024 * 1024)
+        srv = ThreadingHTTPServer(
+            ("127.0.0.1", 0),
+            br.make_handler(store, 2, 60, upload_token="topsecret123", require_pairing=True),
+        )
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        try:
+            url = f"http://127.0.0.1:{srv.server_address[1]}/upload"
+            # Without token -> 401
+            req_no = Request(url, data=b"HI", headers={"Content-Type": "video/mp4"}, method="POST")
+            with self.assertRaises(HTTPError) as ctx:
+                urlopen(req_no)
+            self.assertEqual(ctx.exception.code, 401)
+            # With token -> 201
+            req_ok = Request(
+                url,
+                data=b"HI",
+                headers={"Content-Type": "video/mp4", "X-Upload-Token": "topsecret123"},
+                method="POST",
+            )
+            with urlopen(req_ok) as resp:
+                self.assertEqual(resp.status, 201)
+        finally:
+            srv.shutdown()
+            srv.server_close()
 
 
 if __name__ == "__main__":

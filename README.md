@@ -42,30 +42,31 @@
 
 ## 🚀 Quick Start
 
-### 📱 Android Phone (`RAM Burn Relay v1.2.0`)
+### 📱 Android Phone (`RAM Burn Relay v1.3.0`)
 <img src="assets/logo.png" alt="RAM Burn Relay app logo" width="68" align="left" hspace="12">
 
 Grab an APK from [**Releases**](https://github.com/imursatyam/ram-burn-relay/releases):
 - **`RamLinkRelay-full-ytdlp.apk`** — embeds `yt-dlp` right inside the app (same engine as Seal, no redirect) + one-tap **Update yt-dlp**.
-- **`RamLinkRelay-lite.apk`** (~45 KB) — tiny, zero dependencies. Works with direct `https://` video links, public `og:video` pages, and shared/picked videos.
+- **`RamLinkRelay-lite.apk`** — tiny, zero dependencies. Works with direct `https://` video links, public `og:video` pages, and shared/picked videos.
 
-**What's new in `v1.2.0`:**
-- **Auto-Select Active Server (`auto`):** automatically checks your Burn Relay server first, then tries active free hosts (`tmpfiles`, `litterbox`, `uguu`, `catbox`, `0x0`, `bashupload`) until one works.
-- **Built-in "Start Your Own Server" button:** runs a 2-view self-destruct in-RAM Burn Relay server directly on your phone (Wi-Fi/LAN) — plus a one-tap **Copy Server Script** button.
-- **Live Server Check:** tap **Check Servers** to see which hosts are online right now.
-- **Proper logo, name (`RAM Burn Relay`), & upgraded dark-mode UI.**
+**What's new in `v1.3.0`:**
+- **2-Side 6-Digit OTP Pairing (Max 4 Devices):** Bind your phone and up to 3 AI models securely with single-use 6-digit OTPs (5-min expiry, 5-attempt lockout). Shows live **Connected Devices (`X / 4`)** on both sides.
+- **Direct Share to Connected AI:** Once paired, any new link you create in the app is sent **straight to your connected AI's in-RAM inbox** (`POST /inbox/push` → `GET /inbox/poll`, single-delivery).
+- **Security Hardening:** Fixed stored XSS risk (`X-Content-Type-Options: nosniff`, `Content-Security-Policy: sandbox`, `Referrer-Policy: no-referrer`, safe media inline allowlist), added optional `--upload-token` and `--require-pairing` flags.
+- **Auto-Select Active Server (`auto`):** checks your Burn Relay server first, then tries active free hosts (`tmpfiles`, `litterbox`, `uguu`, `catbox`, `0x0`, `bashupload`).
+- **Built-in "Start Your Own Server" button** (trusted home Wi-Fi/LAN) + **Copy Server Script** + **Check Servers**.
 
 <br clear="left">
 
 ### 🧠 How to Get Your Own Burn Relay Server (3 Easy Ways)
 
-1. **Right inside the Android app (instant, LAN/Wi-Fi):** tap **Start Your Own Server** — it starts on port `8788` in RAM and fills in your URL automatically.
+1. **Right inside the Android app (instant, trusted Wi-Fi/LAN):** tap **Start Your Own Server** — it starts on port `8788` in RAM and fills in your URL automatically.
 2. **Free on Termux / Laptop (1 command):**
    ```bash
-   python3 server/burn_relay.py --host 0.0.0.0 --port 8788 --max-views 2 --ttl-seconds 600
+   python3 server/burn_relay.py --host 0.0.0.0 --port 8788 --max-views 2 --ttl-seconds 600 --require-pairing
    ```
-   Open **`http://127.0.0.1:8788`** → upload a video → copy your **2-view link** (or hit **Destroy Link Now**).
-3. **Public HTTPS Link (works from anywhere):** pair with [Cloudflare Tunnel](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/) (`cloudflared tunnel --url http://127.0.0.1:8788`) or deploy the `server/` folder to Render, Railway, or Google Cloud Run (free tier).
+   The terminal prints a **6-digit Pairing OTP**. Enter it in the app → tap **Bind with OTP**. (Use **Add AI (Get OTP)** anytime to connect up to 4 devices total.)
+3. **Public HTTPS Link (works from anywhere):** pair with [Cloudflare Tunnel](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/) (`cloudflared tunnel --url http://127.0.0.1:8788`) or deploy the `server/` folder to Render, Railway, or Google Cloud Run (free tier). Always use `--require-pairing` or `--upload-token` when exposing a server publicly.
 
 ### 💻 Desktop (Linux / macOS / Windows)
 Download the ready-made binary from [**Releases**](https://github.com/imursatyam/ram-burn-relay/releases), or run with Python:

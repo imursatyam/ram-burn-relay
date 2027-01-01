@@ -5,6 +5,7 @@ import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.database.Cursor;
 import android.graphics.Color;
 import android.graphics.Typeface;
@@ -20,6 +21,7 @@ import android.view.Gravity;
 import android.view.View;
 import android.widget.ArrayAdapter;
 import android.widget.Button;
+import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
@@ -36,15 +38,20 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * RAM Burn Relay v1.2.0 — modern dark-mode UI with:
+ * RAM Burn Relay v1.3.0 — modern dark-mode UI with:
  * - Proper logo & branding (by Satyam / imursatyam)
  * - Multi-host upload + automatic active server selection
  * - Built-in on-device Burn Relay server ("Your Own Server")
+ * - 2-side 6-digit OTP pairing (max 4 devices) + Direct Share to connected AI
  * - Copyable setup script + step-by-step guide
  * - Credits & optional support / good-health footer
  */
 public class MainActivity extends Activity {
     private static final int REQ_PICK_MEDIA = 1001;
+    private static final String PREFS_NAME = "ram_burn_relay_prefs";
+    private static final String KEY_DEVICE_TOKEN = "device_token";
+    private static final String KEY_PAIRED_URL = "paired_url";
+    private static final String KEY_DIRECT_SHARE = "direct_share_auto";
     private static final String[] HOSTS = {
             "auto", "burn-relay", "tmpfiles", "litterbox", "uguu", "catbox", "0x0", "bashupload"
     };
@@ -58,8 +65,12 @@ public class MainActivity extends Activity {
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final LocalBurnRelayServer localServer = new LocalBurnRelayServer();
 
+    private SharedPreferences prefs;
     private EditText urlInput;
     private EditText burnUrlInput;
+    private EditText otpInput;
+    private EditText deviceNameInput;
+    private CheckBox directShareCheck;
     private Spinner hostSpinner;
     private Spinner expireSpinner;
     private Button relayUrlBtn;
@@ -69,6 +80,12 @@ public class MainActivity extends Activity {
     private Button toggleServerBtn;
     private Button copyScriptBtn;
     private Button guideToggleBtn;
+    private Button bindBtn;
+    private Button addAiOtpBtn;
+    private Button devicesBtn;
+    private Button unpairBtn;
+    private Button directSendBtn;
+    private TextView pairStatusView;
     private TextView serverStatusView;
     private TextView guideContentView;
     private TextView statusView;
@@ -80,12 +97,24 @@ public class MainActivity extends Activity {
     private Button destroyBtn;
     private String lastPublicUrl = "";
     private String lastDeleteUrl = "";
+    private String lastHost = "";
+    private int lastMaxViews = 0;
+    private String deviceToken = "";
+    private String pairedServerUrl = "";
     private boolean guideOpen = false;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+        deviceToken = prefs.getString(KEY_DEVICE_TOKEN, "");
+        pairedServerUrl = prefs.getString(KEY_PAIRED_URL, "");
+        RelayClient.setActiveDeviceToken(deviceToken);
         setContentView(buildUi());
+        if (!pairedServerUrl.isEmpty() && burnUrlInput.getText().toString().trim().isEmpty()) {
+            burnUrlInput.setText(pairedServerUrl);
+        }
+        updatePairStatusUi(null);
         handleIncomingIntent(getIntent());
     }
 
@@ -137,7 +166,7 @@ public class MainActivity extends Activity {
 
         TextView subtitle = new TextView(this);
         String flavorTag = EmbeddedExtractor.isAvailable() ? "Full (yt-dlp)" : "Lite";
-        subtitle.setText("v1.2.0 · " + flavorTag + " · Built by imursatyam");
+        subtitle.setText("v1.3.0 · " + flavorTag + " · Built by imursatyam");
         subtitle.setTextColor(Color.parseColor("#38BDF8"));
         subtitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         subtitle.setPadding(0, dp(2), 0, 0);
@@ -254,6 +283,11 @@ public class MainActivity extends Activity {
         destroyBtn.setOnClickListener(v -> destroyLastLink());
         resultCard.addView(destroyBtn, matchWrap(0, dp(10), 0, 0));
 
+        directSendBtn = accentButton("Send Directly to Connected AI", "#10B981", "#052E16");
+        directSendBtn.setVisibility(View.GONE);
+        directSendBtn.setOnClickListener(v -> sendLastLinkDirectToAi());
+        resultCard.addView(directSendBtn, matchWrap(0, dp(10), 0, 0));
+
         root.addView(resultCard, matchWrap(0, 0, 0, dp(12)));
 
         // 4. Your Own Server Card (Built-in + Script + Steps)
@@ -261,7 +295,7 @@ public class MainActivity extends Activity {
         serverCard.addView(sectionTitle("YOUR OWN BURN RELAY SERVER"));
 
         serverStatusView = new TextView(this);
-        serverStatusView.setText("○ Local server stopped (tap below to run on this phone)");
+        serverStatusView.setText("○ Local server stopped (home / trusted Wi-Fi only)");
         serverStatusView.setTextColor(Color.parseColor("#94A3B8"));
         serverStatusView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
         serverStatusView.setPadding(dp(12), dp(9), dp(12), dp(9));
@@ -291,12 +325,13 @@ public class MainActivity extends Activity {
         guideContentView.setBackground(roundRect("#0B1018", "#253147", dp(10)));
         guideContentView.setText(
                 "Option 1 — Right Inside This App (LAN / Wi-Fi)\n"
-                + "• Tap 'Start Your Own Server' above.\n"
+                + "• Tap 'Start Your Own Server' above (use on trusted Wi-Fi only).\n"
                 + "• It starts a 2-view self-destruct server in RAM on port 8788 and fills the URL field automatically.\n"
                 + "• Keep the app open while your AI/PC on the same Wi-Fi fetches the link.\n\n"
                 + "Option 2 — Free on Termux / Laptop (1 Command)\n"
                 + "• Tap 'Copy Server Script' above and run it in Termux or terminal.\n"
-                + "• Or run: python3 server/burn_relay.py --host 0.0.0.0 --port 8788\n\n"
+                + "• Or run: python3 server/burn_relay.py --host 0.0.0.0 --port 8788\n"
+                + "• Add --require-pairing so ONLY your OTP-bound devices can upload or receive Direct Shares.\n\n"
                 + "Option 3 — Public HTTPS Link (Works Anywhere)\n"
                 + "• Pair with Cloudflare Tunnel:\n"
                 + "  cloudflared tunnel --url http://127.0.0.1:8788\n"
@@ -306,6 +341,59 @@ public class MainActivity extends Activity {
         serverCard.addView(guideContentView, matchWrap(0, dp(10), 0, 0));
 
         root.addView(serverCard, matchWrap(0, 0, 0, dp(12)));
+
+        // 4b. 2-Side OTP Pairing & Direct Share Card (Max 4 Devices)
+        LinearLayout pairCard = cardContainer();
+        pairCard.addView(sectionTitle("2-SIDE OTP PAIRING & DIRECT SHARE (MAX 4 DEVICES)"));
+
+        pairStatusView = new TextView(this);
+        pairStatusView.setText("○ Not bound to an AI server yet (0 / 4 devices)");
+        pairStatusView.setTextColor(Color.parseColor("#94A3B8"));
+        pairStatusView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        pairStatusView.setPadding(dp(12), dp(9), dp(12), dp(9));
+        pairStatusView.setBackground(roundRect("#0B1018", "#253147", dp(10)));
+        pairCard.addView(pairStatusView, matchWrap(0, dp(4), 0, dp(10)));
+
+        LinearLayout pairInputs = new LinearLayout(this);
+        pairInputs.setOrientation(LinearLayout.HORIZONTAL);
+        otpInput = styledInput("6-digit OTP");
+        otpInput.setInputType(InputType.TYPE_CLASS_NUMBER);
+        deviceNameInput = styledInput("Device name");
+        deviceNameInput.setText("My Phone");
+        pairInputs.addView(otpInput, leftP);
+        pairInputs.addView(deviceNameInput, rightP);
+        pairCard.addView(pairInputs, matchWrap(0, 0, 0, dp(10)));
+
+        LinearLayout pairBtnRow1 = new LinearLayout(this);
+        pairBtnRow1.setOrientation(LinearLayout.HORIZONTAL);
+        bindBtn = accentButton("Bind with OTP", "#10B981", "#052E16");
+        bindBtn.setOnClickListener(v -> startBindWithOtp());
+        addAiOtpBtn = secondaryButton("Add AI (Get OTP)");
+        addAiOtpBtn.setOnClickListener(v -> startRequestNewOtp());
+        pairBtnRow1.addView(bindBtn, leftP);
+        pairBtnRow1.addView(addAiOtpBtn, rightP);
+        pairCard.addView(pairBtnRow1, matchWrap(0, 0, 0, dp(8)));
+
+        LinearLayout pairBtnRow2 = new LinearLayout(this);
+        pairBtnRow2.setOrientation(LinearLayout.HORIZONTAL);
+        devicesBtn = secondaryButton("Check Devices");
+        devicesBtn.setOnClickListener(v -> startCheckDevices());
+        unpairBtn = dangerButton("Unpair");
+        unpairBtn.setOnClickListener(v -> unpairDevice());
+        pairBtnRow2.addView(devicesBtn, leftP);
+        pairBtnRow2.addView(unpairBtn, rightP);
+        pairCard.addView(pairBtnRow2, matchWrap(0, 0, 0, dp(8)));
+
+        directShareCheck = new CheckBox(this);
+        directShareCheck.setText("Auto-send new links directly to connected AI");
+        directShareCheck.setTextColor(Color.parseColor("#CBD5E1"));
+        directShareCheck.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        directShareCheck.setChecked(prefs.getBoolean(KEY_DIRECT_SHARE, true));
+        directShareCheck.setOnCheckedChangeListener((btn, checked) ->
+                prefs.edit().putBoolean(KEY_DIRECT_SHARE, checked).apply());
+        pairCard.addView(directShareCheck, matchWrap(0, dp(2), 0, 0));
+
+        root.addView(pairCard, matchWrap(0, 0, 0, dp(12)));
 
         // 5. Credits & Support Card
         LinearLayout creditsCard = cardContainer();
@@ -489,6 +577,8 @@ public class MainActivity extends Activity {
     private void showSuccess(RelayClient.RelayResult res) {
         lastPublicUrl = res.publicUrl;
         lastDeleteUrl = res.deleteUrl;
+        lastHost = res.host;
+        lastMaxViews = res.maxViews;
         double mb = res.sizeBytes / (1024.0 * 1024.0);
         if (res.maxViews > 0) {
             showStatus(String.format(Locale.US, "Done — %.2f MB in RAM on %s (%d-view self-destruct).", mb, res.host, res.maxViews), false);
@@ -499,7 +589,155 @@ public class MainActivity extends Activity {
         }
         resultUrlView.setText(res.publicUrl);
         destroyBtn.setVisibility(res.deleteUrl.isEmpty() ? View.GONE : View.VISIBLE);
+        boolean canDirectShare = !deviceToken.isEmpty() && !getTargetRelayUrl().isEmpty();
+        directSendBtn.setVisibility(canDirectShare ? View.VISIBLE : View.GONE);
         resultCard.setVisibility(View.VISIBLE);
+
+        if (canDirectShare && directShareCheck.isChecked()) {
+            sendLastLinkDirectToAi();
+        }
+    }
+
+    private String getTargetRelayUrl() {
+        String typed = burnUrlInput.getText().toString().trim();
+        if (!typed.isEmpty()) return typed;
+        return pairedServerUrl;
+    }
+
+    private void updatePairStatusUi(String overrideText) {
+        if (overrideText != null && !overrideText.isEmpty()) {
+            pairStatusView.setText(overrideText);
+            pairStatusView.setTextColor(deviceToken.isEmpty() ? Color.parseColor("#94A3B8") : Color.parseColor("#86EFAC"));
+            return;
+        }
+        if (deviceToken.isEmpty()) {
+            pairStatusView.setText("○ Not bound to an AI server yet (0 / 4 devices)");
+            pairStatusView.setTextColor(Color.parseColor("#94A3B8"));
+        } else {
+            pairStatusView.setText("● Bound to " + pairedServerUrl + " (tap Check Devices for count)");
+            pairStatusView.setTextColor(Color.parseColor("#86EFAC"));
+        }
+    }
+
+    private void startBindWithOtp() {
+        final String baseUrl = getTargetRelayUrl();
+        final String otp = otpInput.getText().toString().trim();
+        final String name = deviceNameInput.getText().toString().trim();
+        if (baseUrl.isEmpty()) {
+            showStatus("Enter the Burn Relay Server URL first (or start Your Own Server).", true);
+            return;
+        }
+        if (otp.length() != 6) {
+            showStatus("Enter the 6-digit OTP shown by your AI / server.", true);
+            return;
+        }
+        setBusy(true);
+        showStatus("Binding with 6-digit OTP...", false);
+        executor.execute(() -> {
+            try {
+                RelayClient.PairResult res = RelayClient.bindWithOtp(baseUrl, otp, name);
+                mainHandler.post(() -> {
+                    deviceToken = res.deviceToken;
+                    pairedServerUrl = baseUrl.replaceAll("/+$", "");
+                    RelayClient.setActiveDeviceToken(deviceToken);
+                    prefs.edit()
+                            .putString(KEY_DEVICE_TOKEN, deviceToken)
+                            .putString(KEY_PAIRED_URL, pairedServerUrl)
+                            .apply();
+                    otpInput.setText("");
+                    updatePairStatusUi("● Bound! Connected devices: " + res.connectedDevices + " / " + res.maxDevices);
+                    showStatus("Device bound securely (" + res.connectedDevices + "/" + res.maxDevices + "). Direct Share is ready!", false);
+                });
+            } catch (Exception e) {
+                mainHandler.post(() -> showStatus("Pairing failed: " + e.getMessage(), true));
+            } finally {
+                mainHandler.post(() -> setBusy(false));
+            }
+        });
+    }
+
+    private void startRequestNewOtp() {
+        final String baseUrl = getTargetRelayUrl();
+        if (localServer.isRunning() && (baseUrl.isEmpty() || baseUrl.equals(localServer.getLanUrl()) || baseUrl.equals(localServer.getLocalUrl()))) {
+            String otp = localServer.issueOtpLocal();
+            if (otp == null) {
+                showStatus("Device limit reached (4/4). Unpair a device first.", true);
+                return;
+            }
+            copyText("Pairing OTP", otp, "OTP copied!");
+            updatePairStatusUi("● New AI OTP: " + otp + " (5 min, single-use) · " + localServer.getDeviceCount() + " / 4 devices");
+            showStatus("Give this 6-digit OTP to your AI model to bind: " + otp, false);
+            return;
+        }
+        if (baseUrl.isEmpty()) {
+            showStatus("Enter your Burn Relay Server URL (or start Your Own Server) first.", true);
+            return;
+        }
+        setBusy(true);
+        showStatus("Generating single-use 6-digit OTP...", false);
+        executor.execute(() -> {
+            try {
+                RelayClient.OtpResult res = RelayClient.requestNewOtp(baseUrl, deviceToken);
+                mainHandler.post(() -> {
+                    copyText("Pairing OTP", res.otp, "OTP copied!");
+                    updatePairStatusUi("● New AI OTP: " + res.otp + " (" + res.expiresIn + "s) · " + res.connectedDevices + " / " + res.maxDevices + " devices");
+                    showStatus("Give this 6-digit OTP to another AI model to bind: " + res.otp, false);
+                });
+            } catch (Exception e) {
+                mainHandler.post(() -> showStatus("OTP failed: " + e.getMessage(), true));
+            } finally {
+                mainHandler.post(() -> setBusy(false));
+            }
+        });
+    }
+
+    private void startCheckDevices() {
+        final String baseUrl = getTargetRelayUrl();
+        if (baseUrl.isEmpty()) {
+            showStatus("Enter your Burn Relay Server URL first.", true);
+            return;
+        }
+        setBusy(true);
+        executor.execute(() -> {
+            try {
+                String summary = RelayClient.fetchDevicesSummary(baseUrl, deviceToken);
+                mainHandler.post(() -> {
+                    updatePairStatusUi(summary);
+                    showStatus(summary, false);
+                });
+            } catch (Exception e) {
+                mainHandler.post(() -> showStatus("Device check failed: " + e.getMessage(), true));
+            } finally {
+                mainHandler.post(() -> setBusy(false));
+            }
+        });
+    }
+
+    private void unpairDevice() {
+        deviceToken = "";
+        pairedServerUrl = "";
+        RelayClient.setActiveDeviceToken("");
+        prefs.edit().remove(KEY_DEVICE_TOKEN).remove(KEY_PAIRED_URL).apply();
+        directSendBtn.setVisibility(View.GONE);
+        updatePairStatusUi(null);
+        showStatus("Device unpaired locally.", false);
+    }
+
+    private void sendLastLinkDirectToAi() {
+        if (lastPublicUrl.isEmpty()) return;
+        final String baseUrl = getTargetRelayUrl();
+        if (baseUrl.isEmpty() || deviceToken.isEmpty()) {
+            showStatus("Pair with an AI server via OTP first to use Direct Share.", true);
+            return;
+        }
+        executor.execute(() -> {
+            try {
+                RelayClient.pushToInbox(baseUrl, deviceToken, lastPublicUrl, lastDeleteUrl, lastHost, "video.mp4", lastMaxViews);
+                mainHandler.post(() -> showStatus("Sent directly to connected AI inbox!", false));
+            } catch (Exception e) {
+                mainHandler.post(() -> showStatus("Direct Share failed: " + e.getMessage(), true));
+            }
+        });
     }
 
     private void destroyLastLink() {
@@ -514,6 +752,7 @@ public class MainActivity extends Activity {
                     showStatus(removed ? "Link destroyed from RAM." : "Link was already expired or destroyed.", false);
                     resultCard.setVisibility(View.GONE);
                     destroyBtn.setVisibility(View.GONE);
+                    directSendBtn.setVisibility(View.GONE);
                     lastPublicUrl = "";
                     lastDeleteUrl = "";
                 });
@@ -559,6 +798,11 @@ public class MainActivity extends Activity {
         checkServersBtn.setEnabled(!busy);
         updateBtn.setEnabled(!busy);
         destroyBtn.setEnabled(!busy);
+        directSendBtn.setEnabled(!busy);
+        bindBtn.setEnabled(!busy);
+        addAiOtpBtn.setEnabled(!busy);
+        devicesBtn.setEnabled(!busy);
+        unpairBtn.setEnabled(!busy);
         hostSpinner.setEnabled(!busy);
         expireSpinner.setEnabled(!busy);
     }

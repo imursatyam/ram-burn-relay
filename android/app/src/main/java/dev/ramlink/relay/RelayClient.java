@@ -446,6 +446,190 @@ public final class RelayClient {
         return m.group(1).replace("\\/", "/").trim();
     }
 
+    private static volatile String activeDeviceToken = "";
+
+    public static void setActiveDeviceToken(String token) {
+        activeDeviceToken = token != null ? token.trim() : "";
+    }
+
+    public static final class PairResult {
+        public final String deviceId;
+        public final String deviceToken;
+        public final int connectedDevices;
+        public final int maxDevices;
+
+        public PairResult(String deviceId, String deviceToken, int connectedDevices, int maxDevices) {
+            this.deviceId = deviceId;
+            this.deviceToken = deviceToken;
+            this.connectedDevices = connectedDevices;
+            this.maxDevices = maxDevices;
+        }
+    }
+
+    public static final class OtpResult {
+        public final String otp;
+        public final int expiresIn;
+        public final int connectedDevices;
+        public final int maxDevices;
+
+        public OtpResult(String otp, int expiresIn, int connectedDevices, int maxDevices) {
+            this.otp = otp;
+            this.expiresIn = expiresIn;
+            this.connectedDevices = connectedDevices;
+            this.maxDevices = maxDevices;
+        }
+    }
+
+    public static PairResult bindWithOtp(String rawBaseUrl, String otp, String deviceName) throws IOException {
+        String baseUrl = (rawBaseUrl == null ? "" : rawBaseUrl.trim()).replaceAll("/+$", "");
+        if (!isHttpsOrHttpUrl(baseUrl)) {
+            throw new IOException("Enter a valid Burn Relay Server URL first.");
+        }
+        try {
+            JSONObject body = new JSONObject();
+            body.put("otp", otp == null ? "" : otp.trim());
+            body.put("device_name", (deviceName == null || deviceName.trim().isEmpty()) ? "Android Phone" : deviceName.trim());
+            body.put("role", "app");
+            JSONObject resp = jsonPost(baseUrl + "/pair/bind", body, "");
+            if (!resp.optBoolean("ok", false)) {
+                throw new IOException(resp.optString("error", "Pairing failed."));
+            }
+            return new PairResult(
+                    resp.getString("device_id"),
+                    resp.getString("device_token"),
+                    resp.optInt("connected_devices", 1),
+                    resp.optInt("max_devices", 4)
+            );
+        } catch (JSONException e) {
+            throw new IOException("Invalid pairing response.", e);
+        }
+    }
+
+    public static OtpResult requestNewOtp(String rawBaseUrl, String deviceToken) throws IOException {
+        String baseUrl = (rawBaseUrl == null ? "" : rawBaseUrl.trim()).replaceAll("/+$", "");
+        if (!isHttpsOrHttpUrl(baseUrl)) {
+            throw new IOException("Enter a valid Burn Relay Server URL first.");
+        }
+        try {
+            JSONObject resp = jsonPost(baseUrl + "/pair/otp", new JSONObject(), deviceToken);
+            if (!resp.optBoolean("ok", false)) {
+                throw new IOException(resp.optString("error", "Could not generate OTP."));
+            }
+            return new OtpResult(
+                    resp.getString("otp"),
+                    resp.optInt("expires_in", 300),
+                    resp.optInt("connected_devices", 0),
+                    resp.optInt("max_devices", 4)
+            );
+        } catch (JSONException e) {
+            throw new IOException("Invalid OTP response.", e);
+        }
+    }
+
+    public static String fetchDevicesSummary(String rawBaseUrl, String deviceToken) throws IOException {
+        String baseUrl = (rawBaseUrl == null ? "" : rawBaseUrl.trim()).replaceAll("/+$", "");
+        if (!isHttpsOrHttpUrl(baseUrl)) {
+            throw new IOException("Enter a valid Burn Relay Server URL first.");
+        }
+        HttpURLConnection conn = (HttpURLConnection) new URL(baseUrl + "/devices").openConnection();
+        conn.setRequestMethod("GET");
+        conn.setConnectTimeout(CONNECT_TIMEOUT_MS);
+        conn.setReadTimeout(READ_TIMEOUT_MS);
+        conn.setRequestProperty("User-Agent", USER_AGENT);
+        if (deviceToken != null && !deviceToken.trim().isEmpty()) {
+            conn.setRequestProperty("X-Device-Token", deviceToken.trim());
+        }
+        try {
+            int code = conn.getResponseCode();
+            InputStream s = (code >= 400) ? conn.getErrorStream() : conn.getInputStream();
+            String text = s != null ? new String(readBounded(s, 32 * 1024), StandardCharsets.UTF_8).trim() : "";
+            JSONObject resp = new JSONObject(text);
+            if (code >= 400 || !resp.optBoolean("ok", false)) {
+                throw new IOException(resp.optString("error", "HTTP " + code));
+            }
+            int count = resp.optInt("connected_devices", 0);
+            int max = resp.optInt("max_devices", 4);
+            org.json.JSONArray arr = resp.optJSONArray("devices");
+            StringBuilder sb = new StringBuilder();
+            sb.append("Connected: ").append(count).append(" / ").append(max);
+            if (arr != null && arr.length() > 0) {
+                for (int i = 0; i < arr.length(); i++) {
+                    JSONObject d = arr.optJSONObject(i);
+                    if (d != null) {
+                        sb.append("\n• ").append(d.optString("name", "Device"))
+                                .append(" [").append(d.optString("role", "app")).append("]");
+                    }
+                }
+            }
+            return sb.toString();
+        } catch (JSONException e) {
+            throw new IOException("Invalid /devices response.", e);
+        } finally {
+            conn.disconnect();
+        }
+    }
+
+    public static void pushToInbox(
+            String rawBaseUrl,
+            String deviceToken,
+            String viewUrl,
+            String deleteUrl,
+            String host,
+            String filename,
+            int maxViews
+    ) throws IOException {
+        String baseUrl = (rawBaseUrl == null ? "" : rawBaseUrl.trim()).replaceAll("/+$", "");
+        if (!isHttpsOrHttpUrl(baseUrl)) {
+            throw new IOException("No paired Burn Relay server URL.");
+        }
+        try {
+            JSONObject body = new JSONObject();
+            body.put("view_url", viewUrl);
+            body.put("delete_url", deleteUrl != null ? deleteUrl : "");
+            body.put("host", host != null ? host : "burn-relay");
+            body.put("filename", filename != null ? filename : "video.mp4");
+            body.put("max_views", maxViews);
+            JSONObject resp = jsonPost(baseUrl + "/inbox/push", body, deviceToken);
+            if (!resp.optBoolean("ok", false)) {
+                throw new IOException(resp.optString("error", "Direct Share failed."));
+            }
+        } catch (JSONException e) {
+            throw new IOException("Invalid inbox response.", e);
+        }
+    }
+
+    private static JSONObject jsonPost(String url, JSONObject body, String deviceToken) throws IOException, JSONException {
+        byte[] raw = body.toString().getBytes(StandardCharsets.UTF_8);
+        HttpURLConnection conn = (HttpURLConnection) new URL(url).openConnection();
+        conn.setRequestMethod("POST");
+        conn.setDoOutput(true);
+        conn.setConnectTimeout(CONNECT_TIMEOUT_MS);
+        conn.setReadTimeout(READ_TIMEOUT_MS);
+        conn.setRequestProperty("User-Agent", USER_AGENT);
+        conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+        if (deviceToken != null && !deviceToken.trim().isEmpty()) {
+            conn.setRequestProperty("X-Device-Token", deviceToken.trim());
+        }
+        conn.setFixedLengthStreamingMode(raw.length);
+        try {
+            try (OutputStream out = conn.getOutputStream()) {
+                out.write(raw);
+                out.flush();
+            }
+            int code = conn.getResponseCode();
+            InputStream s = (code >= 400) ? conn.getErrorStream() : conn.getInputStream();
+            String text = s != null ? new String(readBounded(s, 64 * 1024), StandardCharsets.UTF_8).trim() : "{}";
+            JSONObject obj = new JSONObject(text);
+            if (code >= 400 && !obj.has("ok")) {
+                obj.put("ok", false);
+                obj.put("error", "HTTP " + code + ": " + text);
+            }
+            return obj;
+        } finally {
+            conn.disconnect();
+        }
+    }
+
     private static RelayResult uploadToBurnRelay(
             byte[] data,
             String filename,
@@ -472,6 +656,10 @@ public final class RelayClient {
         conn.setRequestProperty("X-Filename", filename.replace("\r", "").replace("\n", ""));
         conn.setRequestProperty("X-Max-Views", String.valueOf(safeViews));
         conn.setRequestProperty("X-TTL-Seconds", "600");
+        String tok = activeDeviceToken;
+        if (tok != null && !tok.isEmpty()) {
+            conn.setRequestProperty("X-Device-Token", tok);
+        }
         conn.setFixedLengthStreamingMode(data.length);
 
         try {

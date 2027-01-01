@@ -14,6 +14,7 @@ import java.net.URI;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.Locale;
+import java.util.Map;
 import java.util.UUID;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -100,14 +101,19 @@ public final class RelayClient {
 
         if (EmbeddedExtractor.isAvailable()) {
             listener.onStatus("Resolving video URL with embedded yt-dlp...");
-            String resolved = EmbeddedExtractor.resolveDirectVideoUrl(context, url);
-            if (resolved != null) {
-                return relayDirectVideoUrl(resolved, host, expire, burnBaseUrl, maxViews, listener);
+            EmbeddedExtractor.ExtractionResult extracted = EmbeddedExtractor.resolve(context, url);
+            if (extracted.url != null) {
+                listener.onStatus("Resolved direct stream, downloading into RAM...");
+                return relayDirectVideoUrl(extracted.url, extracted.headers, host, expire, burnBaseUrl, maxViews, listener);
+            }
+            if (extracted.error != null && !extracted.error.trim().isEmpty()) {
+                throw new IOException("yt-dlp error: " + extracted.error.trim()
+                        + "\n\nTip: Tap 'Update yt-dlp' and retry. If the site requires login or rate-limited you, save the video and tap 'Pick Video File'.");
             }
         }
 
         listener.onStatus("Fetching URL into RAM...");
-        HttpURLConnection conn = openConnection(url);
+        HttpURLConnection conn = openConnection(url, null);
         try {
             int status = conn.getResponseCode();
             if (status == 429) {
@@ -129,7 +135,7 @@ public final class RelayClient {
                     throw new IOException("This link returned a webpage without a direct public video URL (common for Instagram/JS/login-gated pages). Save the video on your phone and tap 'Pick Video File' or install the 'full' APK flavor.");
                 }
                 listener.onStatus("Found public video URL, streaming into RAM...");
-                return relayDirectVideoUrl(ogVideo, host, expire, burnBaseUrl, maxViews, listener);
+                return relayDirectVideoUrl(ogVideo, null, host, expire, burnBaseUrl, maxViews, listener);
             }
 
             String mime = contentType.isEmpty() ? "video/mp4" : contentType.split(";")[0].trim();
@@ -143,6 +149,7 @@ public final class RelayClient {
 
     private static RelayResult relayDirectVideoUrl(
             String videoUrl,
+            Map<String, String> headers,
             String host,
             String expire,
             String burnBaseUrl,
@@ -152,7 +159,7 @@ public final class RelayClient {
         if (!videoUrl.toLowerCase(Locale.US).startsWith("https://")) {
             throw new IOException("Embedded video URL is not https://.");
         }
-        HttpURLConnection conn = openConnection(videoUrl);
+        HttpURLConnection conn = openConnection(videoUrl, headers);
         try {
             int status = conn.getResponseCode();
             if (status >= 400) {
@@ -375,12 +382,24 @@ public final class RelayClient {
         return sb.toString().getBytes(StandardCharsets.UTF_8);
     }
 
-    private static HttpURLConnection openConnection(String url) throws IOException {
+    private static HttpURLConnection openConnection(String url, Map<String, String> headers) throws IOException {
         HttpURLConnection conn = (HttpURLConnection) new URL(url).openConnection();
         conn.setInstanceFollowRedirects(true);
         conn.setConnectTimeout(CONNECT_TIMEOUT_MS);
         conn.setReadTimeout(READ_TIMEOUT_MS);
-        conn.setRequestProperty("User-Agent", USER_AGENT);
+        boolean hasUserAgent = false;
+        if (headers != null) {
+            for (Map.Entry<String, String> entry : headers.entrySet()) {
+                String k = entry.getKey();
+                String v = entry.getValue();
+                if (k == null || v == null || k.trim().isEmpty()) continue;
+                if (k.equalsIgnoreCase("user-agent")) hasUserAgent = true;
+                conn.setRequestProperty(k, v);
+            }
+        }
+        if (!hasUserAgent) {
+            conn.setRequestProperty("User-Agent", USER_AGENT);
+        }
         return conn;
     }
 

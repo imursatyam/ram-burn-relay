@@ -51,6 +51,7 @@ public class MainActivity extends Activity {
     private Spinner expireSpinner;
     private Button relayUrlBtn;
     private Button pickFileBtn;
+    private Button updateBtn;
     private TextView statusView;
     private TextView resultUrlView;
     private LinearLayout resultCard;
@@ -140,6 +141,7 @@ public class MainActivity extends Activity {
         hostCol.setOrientation(LinearLayout.VERTICAL);
         hostCol.addView(label("Host"));
         hostSpinner = makeSpinner(HOSTS);
+        hostSpinner.setSelection(1); // default to litterbox (works out of the box); switch to burn-relay when server URL is set
         hostCol.addView(hostSpinner, matchWrap(0, dp(6), 0, 0));
 
         LinearLayout expCol = new LinearLayout(this);
@@ -163,7 +165,12 @@ public class MainActivity extends Activity {
 
         pickFileBtn = secondaryButton("Pick Video File (Upload from RAM)");
         pickFileBtn.setOnClickListener(v -> openFilePicker());
-        card.addView(pickFileBtn, matchWrap(0, 0, 0, dp(14)));
+        card.addView(pickFileBtn, matchWrap(0, 0, 0, dp(10)));
+
+        updateBtn = secondaryButton("Update yt-dlp");
+        updateBtn.setOnClickListener(v -> startEngineUpdate());
+        updateBtn.setVisibility(EmbeddedExtractor.isAvailable() ? View.VISIBLE : View.GONE);
+        card.addView(updateBtn, matchWrap(0, 0, 0, dp(14)));
 
         statusView = new TextView(this);
         statusView.setTextColor(Color.parseColor("#CBD5E1"));
@@ -361,6 +368,22 @@ public class MainActivity extends Activity {
         });
     }
 
+    private void startEngineUpdate() {
+        setBusy(true);
+        showStatus("Checking for yt-dlp update...", false);
+        executor.execute(() -> {
+            try {
+                String msg = EmbeddedExtractor.updateEngine(getApplicationContext());
+                mainHandler.post(() -> showStatus(msg, false));
+            } catch (Exception e) {
+                String err = e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
+                mainHandler.post(() -> showStatus("yt-dlp update failed: " + err, true));
+            } finally {
+                mainHandler.post(() -> setBusy(false));
+            }
+        });
+    }
+
     private void showStatus(String message, boolean isError) {
         statusView.setVisibility(View.VISIBLE);
         statusView.setText(message);
@@ -376,6 +399,7 @@ public class MainActivity extends Activity {
     private void setBusy(boolean busy) {
         relayUrlBtn.setEnabled(!busy);
         pickFileBtn.setEnabled(!busy);
+        updateBtn.setEnabled(!busy);
         destroyBtn.setEnabled(!busy);
         hostSpinner.setEnabled(!busy);
         expireSpinner.setEnabled(!busy);

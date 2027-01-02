@@ -78,8 +78,6 @@ Use when the user sends a **Burn Relay** link (`http(s)://<host>/v/TOKEN`).
    curl -fsSL -X POST -H "X-Device-Token: <device_token>" "<server_url>/pair/otp"
    ```
 
-> **Don't want the OTP pairing setup?** Use the previous release tag [**`v1.2.0`**](https://github.com/imursatyam/ram-burn-relay/releases/tag/v1.2.0).
-
 ## Credits & Support
 
 Built and open-sourced by **Satyam (`imursatyam`)** so AI agents and users everywhere can share ephemeral videos cleanly without cluttering cloud drives or leaving permanent copies behind.

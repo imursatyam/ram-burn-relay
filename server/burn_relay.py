@@ -90,6 +90,25 @@ class BurnStore:
         self._total_bytes -= len(item.data)
         return True
 
+    def reserve(self, size: int) -> bool:
+        """Atomically reserve RAM budget before reading an upload body."""
+        if size <= 0 or size > self.max_item_bytes:
+            return False
+        now = time.monotonic()
+        with self._lock:
+            self._evict_expired_locked(now)
+            reserved = getattr(self, "_reserved_bytes", 0)
+            if self._total_bytes + reserved + size > self.max_total_bytes:
+                return False
+            self._reserved_bytes = reserved + size
+            return True
+
+    def release(self, size: int) -> None:
+        """Release previously reserved RAM bytes."""
+        with self._lock:
+            reserved = getattr(self, "_reserved_bytes", 0)
+            self._reserved_bytes = max(0, reserved - size)
+
     def has_capacity(self, size: int) -> bool:
         """Check per-item and total RAM budget before reading an upload body."""
         if size <= 0 or size > self.max_item_bytes:
@@ -97,7 +116,8 @@ class BurnStore:
         now = time.monotonic()
         with self._lock:
             self._evict_expired_locked(now)
-            return self._total_bytes + size <= self.max_total_bytes
+            reserved = getattr(self, "_reserved_bytes", 0)
+            return self._total_bytes + reserved + size <= self.max_total_bytes
 
     def put(
         self,
@@ -492,6 +512,7 @@ HTML_UI = """<!doctype html>
             'X-Filename': file.name,
             'X-Max-Views': views,
             'X-TTL-Seconds': ttl,
+            ...(adminTokInput.value.trim() ? { 'X-Upload-Token': adminTokInput.value.trim() } : {}),
           },
           body: file,
         });
@@ -561,6 +582,7 @@ def make_handler(
     upload_token: str = "",
     require_pairing: bool = False,
     public_url: str = "",
+    open_uploads: bool = False,
 ) -> type[BaseHTTPRequestHandler]:
     pairing_store = pairing if pairing is not None else PairingStore(DEFAULT_MAX_DEVICES)
     inbox_store = inbox if inbox is not None else DirectInbox(MAX_INBOX_ITEMS)
@@ -612,6 +634,8 @@ def make_handler(
                 return {}
 
         def _check_upload_auth(self) -> tuple[bool, PairedDevice | None]:
+            if open_uploads:
+                return True, self._extract_device()
             dev = self._extract_device()
             if dev is not None:
                 return True, dev
@@ -818,7 +842,7 @@ def make_handler(
                     },
                 )
                 return
-            if not store.has_capacity(length):
+            if not store.reserve(length):
                 self._send_json(
                     413,
                     {
@@ -842,9 +866,8 @@ def make_handler(
 
             content_type = self.headers.get("Content-Type", "application/octet-stream").split(";")[0].strip()
             filename = self.headers.get("X-Filename", "video.mp4").strip()
-            data = self.rfile.read(length)
-
             try:
+                data = self.rfile.read(length)
                 token, item = store.put(
                     data=data,
                     content_type=content_type,
@@ -855,6 +878,8 @@ def make_handler(
             except (ValueError, OverflowError) as exc:
                 self._send_json(413, {"ok": False, "error": str(exc)})
                 return
+            finally:
+                store.release(length)
 
             direct_share = self.headers.get("X-Direct-Share", "").strip().lower() in {"1", "true", "yes"}
             shared_to_inbox = False
@@ -955,6 +980,11 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Require paired X-Device-Token for uploads and Direct Share inbox.",
     )
+    p.add_argument(
+        "--open-uploads",
+        action="store_true",
+        help="Allow uploads without pairing. Trusted LAN only.",
+    )
     return p
 
 
@@ -980,6 +1010,7 @@ def main(argv: list[str] | None = None) -> int:
             upload_token=admin_token,
             require_pairing=args.require_pairing,
             public_url=args.public_url,
+            open_uploads=args.open_uploads,
         ),
     )
     print(
@@ -991,7 +1022,9 @@ def main(argv: list[str] | None = None) -> int:
         f"(expires in {otp_ttl}s, max {pairing.max_devices} devices)"
     )
     print(f"Admin / Upload Token: {admin_token}")
-    if args.require_pairing:
+    if args.open_uploads:
+        print("WARNING: --open-uploads is ON (trusted Wi-Fi only; never use with a tunnel or public server).")
+    elif args.require_pairing:
         print("Strict pairing mode ON: only paired devices can upload or use Direct Share.")
     print("Press Ctrl+C to stop.")
     try:

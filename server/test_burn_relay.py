@@ -236,6 +236,38 @@ class TestBurnRelay(unittest.TestCase):
             srv.shutdown()
             srv.server_close()
 
+    def test_open_uploads_allows_upload_but_keeps_admin_protected(self) -> None:
+        store = br.BurnStore(max_item_bytes=1024 * 1024, max_total_bytes=2 * 1024 * 1024)
+        srv = ThreadingHTTPServer(
+            ("127.0.0.1", 0),
+            br.make_handler(store, 2, 60, upload_token="admintok", open_uploads=True),
+        )
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        try:
+            base = f"http://127.0.0.1:{srv.server_address[1]}"
+            # Upload without token succeeds when open_uploads=True
+            req_up = Request(f"{base}/upload", data=b"OPEN", headers={"Content-Type": "video/mp4"}, method="POST")
+            with urlopen(req_up) as resp:
+                self.assertEqual(resp.status, 201)
+            # Admin/pairing endpoints stay protected (401)
+            for path, method in [("/pair/otp", "POST"), ("/devices", "GET"), ("/inbox/poll", "GET")]:
+                req = Request(f"{base}{path}", method=method)
+                with self.assertRaises(HTTPError) as ctx:
+                    urlopen(req)
+                self.assertEqual(ctx.exception.code, 401)
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+    def test_store_reserve_prevents_over_budget(self) -> None:
+        store = br.BurnStore(max_item_bytes=100, max_total_bytes=150)
+        self.assertTrue(store.reserve(90))
+        self.assertFalse(store.reserve(70))
+        store.release(90)
+        self.assertTrue(store.reserve(70))
+        store.release(70)
+
 
 if __name__ == "__main__":
     unittest.main()

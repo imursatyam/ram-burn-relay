@@ -73,6 +73,7 @@ public class MainActivity extends Activity {
     private EditText otpInput;
     private EditText deviceNameInput;
     private CheckBox directShareCheck;
+    private CheckBox openUploadsCheck;
     private Spinner hostSpinner;
     private Spinner expireSpinner;
     private Button relayUrlBtn;
@@ -170,7 +171,7 @@ public class MainActivity extends Activity {
 
         TextView subtitle = new TextView(this);
         String flavorTag = EmbeddedExtractor.isAvailable() ? "Full (yt-dlp)" : "Lite";
-        subtitle.setText("v1.4.0 · " + flavorTag + " · Built by imursatyam");
+        subtitle.setText("v1.4.1 · " + flavorTag + " · Built by imursatyam");
         subtitle.setTextColor(Color.parseColor("#38BDF8"));
         subtitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         subtitle.setPadding(0, dp(2), 0, 0);
@@ -316,6 +317,14 @@ public class MainActivity extends Activity {
         srvBtnRow.addView(copyScriptBtn, rightP);
         serverCard.addView(srvBtnRow, matchWrap(0, 0, 0, dp(10)));
 
+        openUploadsCheck = new CheckBox(this);
+        openUploadsCheck.setText("Allow uploads without pairing (trusted Wi-Fi only)");
+        openUploadsCheck.setTextColor(Color.parseColor("#CBD5E1"));
+        openUploadsCheck.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        openUploadsCheck.setChecked(false);
+        openUploadsCheck.setOnCheckedChangeListener((btn, checked) -> localServer.setOpenUploads(checked));
+        serverCard.addView(openUploadsCheck, matchWrap(0, 0, 0, dp(8)));
+
         guideToggleBtn = secondaryButton("How to Get Your Own Server (Steps) ▾");
         guideToggleBtn.setOnClickListener(v -> toggleGuide());
         serverCard.addView(guideToggleBtn, matchWrap(0, 0, 0, 0));
@@ -447,16 +456,40 @@ public class MainActivity extends Activity {
             showStatus("On-device Burn Relay stopped (RAM wiped).", false);
             return;
         }
+        final boolean allowOpen = openUploadsCheck != null && openUploadsCheck.isChecked();
         executor.execute(() -> {
             try {
+                localServer.setOpenUploads(allowOpen);
                 String lanUrl = localServer.start(LocalBurnRelayServer.DEFAULT_PORT);
+                String otp = localServer.issueOtpLocal();
+                RelayClient.PairResult pair = null;
+                if (otp != null) {
+                    try {
+                        pair = RelayClient.bindWithOtp(lanUrl, otp, "This phone");
+                    } catch (Exception ignored) {
+                        pair = RelayClient.bindWithOtp(localServer.getLocalUrl(), otp, "This phone");
+                    }
+                }
+                final RelayClient.PairResult finalPair = pair;
                 mainHandler.post(() -> {
+                    if (finalPair != null) {
+                        deviceToken = finalPair.deviceToken;
+                        deviceId = finalPair.deviceId;
+                        pairedServerUrl = lanUrl;
+                        RelayClient.setActiveDeviceToken(deviceToken, lanUrl);
+                        prefs.edit()
+                                .putString(KEY_DEVICE_TOKEN, deviceToken)
+                                .putString(KEY_DEVICE_ID, deviceId)
+                                .putString(KEY_PAIRED_URL, lanUrl)
+                                .apply();
+                        updatePairStatusUi(null);
+                    }
                     serverStatusView.setText("● Running in RAM: " + lanUrl + " (2-view self-destruct)");
                     serverStatusView.setTextColor(Color.parseColor("#86EFAC"));
                     toggleServerBtn.setText("Stop Server");
                     burnUrlInput.setText(lanUrl);
                     hostSpinner.setSelection(1); // select burn-relay automatically
-                    showStatus("Your own Burn Relay server is live at " + lanUrl, false);
+                    showStatus("Your own Burn Relay server is live & paired at " + lanUrl, false);
                 });
             } catch (Exception e) {
                 mainHandler.post(() -> showStatus("Could not start local server: " + e.getMessage(), true));

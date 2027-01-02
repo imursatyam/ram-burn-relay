@@ -116,7 +116,12 @@ public final class LocalBurnRelayServer {
     private ServerSocket serverSocket;
     private ExecutorService workers;
     private volatile boolean running = false;
+    private volatile boolean openUploads = false;
     private int boundPort = DEFAULT_PORT;
+
+    public void setOpenUploads(boolean value) {
+        openUploads = value;
+    }
 
     public synchronized String start(int port) throws IOException {
         if (running) {
@@ -372,7 +377,7 @@ public final class LocalBurnRelayServer {
 
             if ("POST".equals(method) && "/upload".equals(path)) {
                 Device dev = verifyDevice(extractToken(headers));
-                if (dev == null) {
+                if (!openUploads && dev == null) {
                     sendJson(out, 401, "Unauthorized", "{\"ok\":false,\"error\":\"Paired X-Device-Token required to upload\"}");
                     return;
                 }

@@ -42,33 +42,34 @@
 
 ## 🚀 Quick Start
 
-### 📱 Android Phone (`RAM Burn Relay v1.4.0`)
+### 📱 Android Phone (`RAM Burn Relay v1.4.1`)
 <img src="assets/logo.png" alt="RAM Burn Relay app logo" width="68" align="left" hspace="12">
 
 Grab a **signed release APK** from [**Releases**](https://github.com/imursatyam/ram-burn-relay/releases):
 - **`RamLinkRelay-full-ytdlp.apk`** — embeds `yt-dlp` right inside the app (same engine as Seal, no redirect) + one-tap **Update yt-dlp**.
 - **`RamLinkRelay-lite.apk`** — tiny, zero dependencies. Works with direct `https://` video links, public `og:video` pages, and shared/picked videos.
 
-> **Don't want the OTP pairing setup?** Use the previous release [**`v1.2.0`**](https://github.com/imursatyam/ram-burn-relay/releases/tag/v1.2.0) (tagged in Releases — no OTP required).
+> **Upgrading from an older debug APK (`v1.3.0` or earlier)?** Uninstall the old APK first before installing the signed release APK.
 
-**What's new in `v1.4.0`:**
-- **Signed Release APKs** (signed via GitHub Secrets keystore) + Android built in CI on every push.
-- **No silent fallbacks or auto-uploads:** `auto` mode asks before falling back to public hosts, and sharing a link/video requires a tap before uploading.
-- **Strict auth (tunnel-safe):** removed loopback trust bypasses on both Python and Android servers — pairing/OTP/inbox/admin endpoints always require a paired token or admin token.
-- **Token origin scoping:** `X-Device-Token` is sent **only** to your paired server URL, and **Unpair** removes your device from the server too.
-- **Rotation-safe & timeout-hardened:** screen rotation no longer stops the on-device server; Python server checks total RAM budget before reading bodies and enforces socket & `yt-dlp` timeouts.
+**What's new in `v1.4.1`:**
+- **Auto-pairs with its own server:** tapping **Start Your Own Server** automatically pairs `"This phone"` (1 of 4 device slots) so uploads work right away.
+- **Optional `--open-uploads` (trusted Wi-Fi only):** opt-in flag on Python server & unchecked checkbox in Android app to allow uploads without pairing (OTP, device list, and inbox stay protected).
+- **Web UI upload fix:** sends `X-Upload-Token` from the page's Admin/Upload Token box so browser uploads work cleanly.
+- **Atomic RAM reservation:** prevents concurrent uploads from exceeding the total RAM budget.
+- **All `v1.4.0` security fixes included:** signed release APKs, Android CI build, tunnel-safe auth (no loopback bypass), origin-scoped `X-Device-Token`, explicit confirmation before public fallback or shared uploads, rotation-safe server, socket & `yt-dlp` timeouts.
 - **Free public hosts caveat:** free hosts (`tmpfiles`, `litterbox`, `uguu`, `catbox`, `0x0`, `bashupload`) make links accessible to anyone with the URL and **do NOT delete files after 2 views**.
 
 <br clear="left">
 
 ### 🧠 How to Get Your Own Burn Relay Server (3 Easy Ways)
 
-1. **Right inside the Android app (trusted home Wi-Fi only):** tap **Start Your Own Server** — runs on port `8788` in RAM (plain HTTP on LAN is unencrypted; use only on trusted Wi-Fi) and requires pairing for uploads.
+1. **Right inside the Android app (trusted home Wi-Fi only):** tap **Start Your Own Server** — runs on port `8788` in RAM (plain HTTP on LAN is unencrypted; use only on trusted Wi-Fi) and automatically pairs this phone.
 2. **Free on Termux / Laptop (1 command):**
    ```bash
    python3 server/burn_relay.py --host 0.0.0.0 --port 8788 --max-views 2 --ttl-seconds 600 --require-pairing
    ```
    The terminal prints a **6-digit Pairing OTP** and an **Admin / Upload Token**. Enter the OTP in the app → tap **Bind with OTP**. (Use **Add AI (Get OTP)** anytime to connect up to 4 devices total.)
+   - *Trusted Wi-Fi only (no tunnel/public):* omit `--require-pairing` and pass `--open-uploads` to allow uploads without pairing (OTP, device list, and inbox stay protected).
 3. **Public HTTPS Link (works from anywhere):** pair with [Cloudflare Tunnel](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/) (`cloudflared tunnel --url http://127.0.0.1:8788`) and pass `--public-url https://<your-tunnel-url> --require-pairing` so Direct Share links use `https://`.
 
 ### 💻 Desktop (Linux / macOS / Windows)
@@ -101,6 +102,7 @@ ram-burn-relay/
 ```bash
 # Upload bytes into RAM (default: 2 views, 600s TTL)
 curl -X POST http://127.0.0.1:8788/upload \
+  -H "X-Upload-Token: YOUR_ADMIN_TOKEN" \
   -H "Content-Type: video/mp4" \
   -H "X-Filename: clip.mp4" \
   -H "X-Max-Views: 2" \
